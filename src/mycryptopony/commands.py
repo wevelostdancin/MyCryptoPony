@@ -21,6 +21,7 @@ DEFAULT_CMD_TIMEOUT = 300
 PROMPT_TIMEOUT = 20
 _MAX_MESSAGE = 2000
 _ERROR_MAX = 300
+CROC_TIMEOUT = 3600
 TOOLS = ("age", "minisign", "mat2", "rhash", "croc")
 
 _HASH_ALGORITHMS = frozenset({"sha512", "blake3"})
@@ -135,14 +136,28 @@ def run_cmd(
 ) -> tuple[int, str, str]:
     """Run a command without a shell and return (returncode, stdout, stderr)."""
     program = cmd[0] if cmd else "<empty>"
+    resolved = list(cmd)
+    if resolved:
+        found = shutil.which(resolved[0])
+        if found:
+            resolved[0] = found
     try:
-        proc = subprocess.run(  # nosec B603
-            cmd,
-            input=input_data,
-            capture_output=True,
-            check=False,
-            timeout=timeout,
-        )
+        if input_data is None:
+            proc = subprocess.run(  # nosec B603
+                resolved,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                check=False,
+                timeout=timeout,
+            )
+        else:
+            proc = subprocess.run(  # nosec B603
+                resolved,
+                input=input_data,
+                capture_output=True,
+                check=False,
+                timeout=timeout,
+            )
         return (
             proc.returncode,
             (proc.stdout or b"").decode("utf-8", errors="replace"),
@@ -273,10 +288,14 @@ def age_encrypt_file(
     output_path: Path | None = None,
     passphrase: str | None = None,
     recipient: str | None = None,
+    *,
+    timeout: int | None = None,
 ) -> tuple[bool, str]:
     """Encrypt a file with age using a passphrase or a recipient key."""
+    effective = timeout or DEFAULT_CMD_TIMEOUT
     if not passphrase and not recipient:
         return False, "Neither passphrase nor recipient specified"
+    input_path = resolve_path(input_path)
     problem = _check_file(input_path, "Input")
     if problem:
         return False, problem
@@ -289,14 +308,16 @@ def age_encrypt_file(
     problem = _guard_output(output_path)
     if problem:
         return False, problem
+    output_path = resolve_path(output_path)
     started = time.monotonic()
 
     if passphrase:
         ok, msg = _run_interactive(
             "age",
-            ["--encrypt", "-p", "--output", str(output_path), str(input_path)],
+            ["--encrypt", "-p", "--output", str(output_path), "--", str(input_path)],
             [("Enter passphrase", passphrase), ("Confirm passphrase", passphrase)],
             f"Encrypted: {output_path}",
+            timeout=effective,
         )
         if ok:
             problem = _output_problem(output_path, "age")
@@ -322,9 +343,10 @@ def age_encrypt_file(
             str(output_path),
             "--recipient",
             recipient,
+            "--",
             str(input_path),
         ]
-        code, _, err = run_cmd(cmd)
+        code, _, err = run_cmd(cmd, timeout=effective)
         if code == 0:
             problem = _output_problem(output_path, "age")
             if problem:
@@ -339,7 +361,7 @@ def age_encrypt_file(
                     ("duration", f"{time.monotonic() - started:.2f} s"),
                 ],
             )
-        return False, err
+        return False, _safe_message(err)
 
     return False, "Neither passphrase nor recipient specified"
 
@@ -349,14 +371,19 @@ def age_decrypt_file(
     output_path: Path | None = None,
     passphrase: str | None = None,
     identity: Path | None = None,
+    *,
+    timeout: int | None = None,
 ) -> tuple[bool, str]:
     """Decrypt an .age file with a passphrase or an identity file."""
+    effective = timeout or DEFAULT_CMD_TIMEOUT
     if not passphrase and not identity:
         return False, "Passphrase or identity file required"
+    input_path = resolve_path(input_path)
     problem = _check_file(input_path, "Input")
     if problem:
         return False, problem
     if identity is not None:
+        identity = resolve_path(identity)
         problem = _check_file(identity, "Identity")
         if problem:
             return False, problem
@@ -369,14 +396,16 @@ def age_decrypt_file(
     problem = _guard_output(output_path)
     if problem:
         return False, problem
+    output_path = resolve_path(output_path)
 
     started = time.monotonic()
     if passphrase:
         ok, msg = _run_interactive(
             "age",
-            ["--decrypt", "--output", str(output_path), str(input_path)],
+            ["--decrypt", "--output", str(output_path), "--", str(input_path)],
             [("Enter passphrase", passphrase)],
             f"Decrypted: {output_path}",
+            timeout=effective,
         )
         if ok:
             problem = _output_problem(output_path, "age")
@@ -403,9 +432,10 @@ def age_decrypt_file(
             str(output_path),
             "--identity",
             str(identity),
+            "--",
             str(input_path),
         ]
-        code, _, err = run_cmd(cmd)
+        code, _, err = run_cmd(cmd, timeout=effective)
         if code == 0:
             problem = _output_problem(output_path, "age")
             if problem:
@@ -421,7 +451,7 @@ def age_decrypt_file(
                     ("duration", f"{time.monotonic() - started:.2f} s"),
                 ],
             )
-        return False, err
+        return False, _safe_message(err)
 
     return False, "Passphrase or identity file required"
 
@@ -432,8 +462,12 @@ def minisign_sign_file(  # nosec B107
     sig_path: Path | None = None,
     secret_key_path: str | None = None,
     passphrase: str = "",
+    *,
+    timeout: int | None = None,
 ) -> tuple[bool, str]:
     """Create a minisign signature, prompting for the secret key passphrase."""
+    effective = timeout or DEFAULT_CMD_TIMEOUT
+    input_path = resolve_path(input_path)
     problem = _check_file(input_path, "Input")
     if problem:
         return False, problem
@@ -441,6 +475,7 @@ def minisign_sign_file(  # nosec B107
         sig_path = input_path.with_suffix(input_path.suffix + ".minisig")
     if not secret_key_path or not secret_key_path.strip():
         secret_key_path = str(Path.home() / ".minisign" / "minisign.key")
+    secret_key_path = str(resolve_path(secret_key_path))
     problem = _check_file(secret_key_path, "Secret key")
     if problem:
         return False, problem
@@ -451,6 +486,7 @@ def minisign_sign_file(  # nosec B107
         ["-S", "-x", str(sig_path), "-s", secret_key_path, "-m", str(input_path)],
         [(r"[Pp]assword:", passphrase)],
         f"Signature created: {sig_path}",
+        timeout=effective,
         eof_success_file=sig_path,
     )
     if ok:
@@ -471,10 +507,16 @@ def minisign_verify_file(
     input_path: Path,
     sig_path: Path,
     pub_key_path: str | None = None,
+    *,
+    timeout: int | None = None,
 ) -> tuple[bool, str]:
     """Verify a minisign signature against the file and public key."""
+    effective = timeout or DEFAULT_CMD_TIMEOUT
+    input_path = resolve_path(input_path)
+    sig_path = resolve_path(sig_path)
     if not pub_key_path or not pub_key_path.strip():
         pub_key_path = str(Path.home() / ".minisign" / "minisign.pub")
+    pub_key_path = str(resolve_path(pub_key_path))
     for path, label in (
         (input_path, "Input"),
         (sig_path, "Signature"),
@@ -485,7 +527,7 @@ def minisign_verify_file(
             return False, problem
 
     cmd = ["minisign", "-V", "-x", str(sig_path), "-p", pub_key_path, "-m", str(input_path)]
-    code, _, err = run_cmd(cmd)
+    code, _, err = run_cmd(cmd, timeout=effective)
     if code == 0:
         return True, _report(
             "Signature is valid",
@@ -496,11 +538,13 @@ def minisign_verify_file(
                 ("public key", pub_key_path),
             ],
         )
-    return False, err or "Signature verification failed"
+    return False, _safe_message(err) or "Signature verification failed"
 
 
-def mat2_clean_file(input_path: Path) -> tuple[bool, str]:
+def mat2_clean_file(input_path: Path, *, timeout: int | None = None) -> tuple[bool, str]:
     """Strip metadata; mat2 writes <stem>.cleaned<suffix> next to the input."""
+    effective = timeout or DEFAULT_CMD_TIMEOUT
+    input_path = resolve_path(input_path)
     problem = _check_file(input_path, "Input")
     if problem:
         return False, problem
@@ -513,9 +557,9 @@ def mat2_clean_file(input_path: Path) -> tuple[bool, str]:
     except OSError:
         before = None
     started = time.monotonic()
-    code, out, err = run_cmd(["mat2", str(input_path)])
+    code, out, err = run_cmd(["mat2", "--", str(input_path)], timeout=effective)
     if code != 0:
-        return False, err or "Failed to clean metadata"
+        return False, _safe_message(err) or "Failed to clean metadata"
     if not cleaned_path.is_file():
         return False, f"Cleaned file not found: {cleaned_path}"
     problem = _output_problem(cleaned_path, "mat2")
@@ -538,10 +582,14 @@ def mat2_clean_file(input_path: Path) -> tuple[bool, str]:
     )
 
 
-def rhash_generate_hash(input_path: Path, algorithm: str) -> tuple[bool, str]:
+def rhash_generate_hash(
+    input_path: Path, algorithm: str, *, timeout: int | None = None
+) -> tuple[bool, str]:
     """Write a .sha512 or .blake3 hash file next to the input."""
+    effective = timeout or DEFAULT_CMD_TIMEOUT
     if algorithm not in _HASH_ALGORITHMS:
         return False, f"Unsupported hash algorithm: {algorithm} (use sha512 or blake3)"
+    input_path = resolve_path(input_path)
     problem = _check_file(input_path, "Input")
     if problem:
         return False, problem
@@ -550,9 +598,10 @@ def rhash_generate_hash(input_path: Path, algorithm: str) -> tuple[bool, str]:
     problem = _guard_output(output_path)
     if problem:
         return False, problem
-    cmd = ["rhash", f"--{algorithm}", "-o", str(output_path), str(input_path)]
+    output_path = resolve_path(output_path)
+    cmd = ["rhash", f"--{algorithm}", "-o", str(output_path), "--", str(input_path)]
     started = time.monotonic()
-    code, _, err = run_cmd(cmd)
+    code, _, err = run_cmd(cmd, timeout=effective)
     if code == 0:
         problem = _output_problem(output_path, "rhash")
         if problem:
@@ -574,11 +623,16 @@ def rhash_generate_hash(input_path: Path, algorithm: str) -> tuple[bool, str]:
                 ("duration", f"{time.monotonic() - started:.2f} s"),
             ],
         )
-    return False, err or "Failed to generate hash"
+    return False, _safe_message(err) or "Failed to generate hash"
 
 
-def rhash_verify_hash(hash_file_path: Path, target_file_path: Path) -> tuple[bool, str]:
+def rhash_verify_hash(
+    hash_file_path: Path, target_file_path: Path, *, timeout: int | None = None
+) -> tuple[bool, str]:
     """Verify that a target file matches the digest stored in a hash file."""
+    effective = timeout or DEFAULT_CMD_TIMEOUT
+    hash_file_path = resolve_path(hash_file_path)
+    target_file_path = resolve_path(target_file_path)
     algo = _get_algorithm_from_extension(hash_file_path)
     if not algo:
         return False, f"Unsupported hash file extension: {hash_file_path.suffix}"
@@ -590,10 +644,10 @@ def rhash_verify_hash(hash_file_path: Path, target_file_path: Path) -> tuple[boo
         if problem:
             return False, problem
 
-    cmd = ["rhash", f"--{algo}", str(target_file_path)]
-    code, out, err = run_cmd(cmd)
+    cmd = ["rhash", f"--{algo}", "--", str(target_file_path)]
+    code, out, err = run_cmd(cmd, timeout=effective)
     if code != 0:
-        return False, err or "Failed to compute hash of target file"
+        return False, _safe_message(err) or "Failed to compute hash of target file"
 
     computed_hash = _extract_hex_digest(out)
     if not computed_hash:
@@ -621,22 +675,25 @@ def rhash_verify_hash(hash_file_path: Path, target_file_path: Path) -> tuple[boo
     return False, _report("Hash mismatch: file does not match the recorded hash", rows)
 
 
-def croc_send(path: Path, overwrite: bool = False) -> tuple[bool, str]:
+def croc_send(
+    path: Path, overwrite: bool = False, *, timeout: int | None = None
+) -> tuple[bool, str]:
     """Send a file or folder; overwriting on the receiver is opt-in."""
-    resolved = resolve_path(path)
-    if not resolved.exists():
-        return False, f"Input path not found: {resolved}"
-    if not (resolved.is_file() or resolved.is_dir()):
-        return False, f"Input path is not a file or directory: {resolved}"
-    if not os.access(resolved, os.R_OK):
-        return False, f"Input path is not readable: {resolved}"
+    effective = timeout or CROC_TIMEOUT
+    path = resolve_path(path)
+    if not path.exists():
+        return False, f"Input path not found: {path}"
+    if not (path.is_file() or path.is_dir()):
+        return False, f"Input path is not a file or directory: {path}"
+    if not os.access(path, os.R_OK):
+        return False, f"Input path is not readable: {path}"
     cmd = ["croc", "--yes"]
     if overwrite:
         cmd.append("--overwrite")
-    cmd.extend(["send", str(path)])
+    cmd.extend(["send", "--", str(path)])
 
     started = time.monotonic()
-    code, out, err = run_cmd(cmd)
+    code, out, err = run_cmd(cmd, timeout=effective)
     combined = out + err
     if code == 0:
         match = re.search(r"Code is:\s*(\S+)", combined)
@@ -650,21 +707,34 @@ def croc_send(path: Path, overwrite: bool = False) -> tuple[bool, str]:
                 ("duration", f"{time.monotonic() - started:.2f} s"),
             ],
         )
-    return False, err
+    return False, _safe_message(err)
 
 
-def croc_receive(code: str, overwrite: bool = False) -> tuple[bool, str]:
-    """Receive a file by croc code; never overwrite unless explicitly asked."""
-    if not _is_valid_croc_code(code):
+def croc_receive(
+    code: str,
+    overwrite: bool = False,
+    destination: Path | None = None,
+    *,
+    timeout: int | None = None,
+) -> tuple[bool, str]:
+    """Receive a file by croc code into an existing directory."""
+    effective = timeout or CROC_TIMEOUT
+    if not is_valid_croc_code(code):
         return False, "Invalid croc code: use 3-64 letters, digits or single hyphens"
-
     cmd = ["croc", "--yes"]
     if overwrite:
         cmd.append("--overwrite")
+    if destination is not None:
+        destination = resolve_path(destination)
+        if not destination.exists():
+            return False, f"Destination directory not found: {destination}"
+        if not destination.is_dir():
+            return False, f"Destination is not a directory: {destination}"
+        cmd.extend(["--out", str(destination)])
     cmd.append(code)
 
     started = time.monotonic()
-    result, _, err = run_cmd(cmd)
+    result, _, err = run_cmd(cmd, timeout=effective)
     if result == 0:
         return True, _report(
             "Received successfully",
@@ -675,10 +745,7 @@ def croc_receive(code: str, overwrite: bool = False) -> tuple[bool, str]:
                 ("duration", f"{time.monotonic() - started:.2f} s"),
             ],
         )
-    return False, err
-
-
-_is_valid_croc_code = is_valid_croc_code
+    return False, _safe_message(err)
 
 
 def _extract_hex_digest(text: str) -> str | None:

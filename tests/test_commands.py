@@ -158,7 +158,7 @@ class TestAgeEncryptFile:
     def test_recipient_success(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
         source = _existing(tmp_path, "test.txt")
 
-        def encrypt(_cmd: list[str]) -> tuple[int, str, str]:
+        def encrypt(_cmd: list[str], **_kwargs: object) -> tuple[int, str, str]:
             Path(f"{source}.age").write_bytes(b"cipher")
             return 0, "", ""
 
@@ -221,7 +221,7 @@ class TestAgeDecryptFile:
         source = _existing(tmp_path, "test.txt.age")
         identity = _existing(tmp_path, "key.txt")
 
-        def decrypt(_cmd: list[str]) -> tuple[int, str, str]:
+        def decrypt(_cmd: list[str], **_kwargs: object) -> tuple[int, str, str]:
             source.with_suffix("").write_bytes(b"plain")
             return 0, "", ""
 
@@ -344,8 +344,8 @@ class TestMat2CleanFile:
         source.write_bytes(b"original")
         cleaned = tmp_path / "photo.cleaned.jpg"
 
-        def run_mat2(cmd: list[str]) -> tuple[int, str, str]:
-            assert cmd == ["mat2", str(source)]
+        def run_mat2(cmd: list[str], **_kwargs: object) -> tuple[int, str, str]:
+            assert cmd == ["mat2", "--", str(source)]
             cleaned.write_bytes(b"cleaned")
             return 0, "", ""
 
@@ -385,7 +385,7 @@ class TestRhashGenerateHash:
     def test_success(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
         source = _existing(tmp_path, "doc.pdf")
 
-        def make_hash(_cmd: list[str]) -> tuple[int, str, str]:
+        def make_hash(_cmd: list[str], **_kwargs: object) -> tuple[int, str, str]:
             Path(f"{source}.sha512").write_text("a" * 128 + "  doc.pdf\n")
             return 0, "", ""
 
@@ -614,7 +614,7 @@ class TestDetailedReports:
         source = tmp_path / "photo.jpg"
         source.write_bytes(b"x" * 100)
 
-        def fake_mat2(cmd: list[str]) -> tuple[int, str, str]:
+        def fake_mat2(cmd: list[str], **_kwargs: object) -> tuple[int, str, str]:
             (tmp_path / "photo.cleaned.jpg").write_bytes(b"y" * 80)
             return 0, "", ""
 
@@ -629,7 +629,7 @@ class TestDetailedReports:
         source = _existing(tmp_path, "doc.pdf")
         digest = "a" * 128
 
-        def make_hash(_cmd: list[str]) -> tuple[int, str, str]:
+        def make_hash(_cmd: list[str], **_kwargs: object) -> tuple[int, str, str]:
             Path(f"{source}.sha512").write_text(f"{digest}  doc.pdf\n")
             return 0, "", ""
 
@@ -850,7 +850,7 @@ class TestPreFlightAndReports:
     ) -> None:
         source = _existing(tmp_path, "msg.txt")
 
-        def encrypt(_cmd: list[str]) -> tuple[int, str, str]:
+        def encrypt(_cmd: list[str], **_kwargs: object) -> tuple[int, str, str]:
             Path(f"{source}.age").write_bytes(b"cipher")
             return 0, "", ""
 
@@ -952,7 +952,7 @@ class TestOutputSafety:
     ) -> None:
         source = _existing(tmp_path, "photo.jpg")
 
-        def empty(_cmd: list[str]) -> tuple[int, str, str]:
+        def empty(_cmd: list[str], **_kwargs: object) -> tuple[int, str, str]:
             _existing(tmp_path, "photo.cleaned.jpg", b"")
             return 0, "", ""
 
@@ -966,7 +966,7 @@ class TestOutputSafety:
         source = _existing(tmp_path, "doc.pdf")
         digest = "d" * 128
 
-        def make_hash(_cmd: list[str]) -> tuple[int, str, str]:
+        def make_hash(_cmd: list[str], **_kwargs: object) -> tuple[int, str, str]:
             Path(f"{source}.sha512").write_text(f"{digest}  doc.pdf\n")
             return 0, "", ""
 
@@ -981,7 +981,7 @@ class TestOutputSafety:
         identity = _existing(tmp_path, "key.txt")
         out = tmp_path / "msg"
 
-        def decrypt(_cmd: list[str]) -> tuple[int, str, str]:
+        def decrypt(_cmd: list[str], **_kwargs: object) -> tuple[int, str, str]:
             out.write_bytes(b"plain")
             out.chmod(0o644)
             return 0, "", ""
@@ -995,7 +995,7 @@ class TestOutputSafety:
         source = _existing(tmp_path, "photo.jpg")
         cleaned = tmp_path / "photo.cleaned.jpg"
 
-        def clean(_cmd: list[str]) -> tuple[int, str, str]:
+        def clean(_cmd: list[str], **_kwargs: object) -> tuple[int, str, str]:
             cleaned.write_bytes(b"cleaned")
             cleaned.chmod(0o644)
             return 0, "", ""
@@ -1003,3 +1003,175 @@ class TestOutputSafety:
         mock_run_cmd.side_effect = clean
         assert mat2_clean_file(source)[0] is True
         assert cleaned.stat().st_mode & 0o777 == 0o600
+
+
+# ---------------------------------------------------------------------------
+# CLI invocation: absolute programs, separators, croc destination, timeouts
+# ---------------------------------------------------------------------------
+class TestCliHardening:
+    @patch("mycryptopony.commands.shutil.which", return_value="/usr/bin/echo")
+    @patch("mycryptopony.commands.subprocess.run")
+    def test_run_cmd_devnull_and_absolute_program(
+        self, mock_run: MagicMock, mock_which: MagicMock
+    ) -> None:
+        mock_run.return_value = MagicMock(returncode=0, stdout=b"", stderr=b"")
+        run_cmd(["echo", "hi"])
+        assert mock_run.call_args.args[0] == ["/usr/bin/echo", "hi"]
+        assert mock_run.call_args.kwargs["stdin"] is subprocess.DEVNULL
+        assert "input" not in mock_run.call_args.kwargs
+
+    @patch("mycryptopony.commands.shutil.which", return_value="/usr/bin/age")
+    @patch("mycryptopony.commands.subprocess.run")
+    def test_run_cmd_passes_input_data(self, mock_run: MagicMock, mock_which: MagicMock) -> None:
+        mock_run.return_value = MagicMock(returncode=0, stdout=b"", stderr=b"")
+        run_cmd(["age"], input_data=b"pw\n")
+        assert mock_run.call_args.kwargs["input"] == b"pw\n"
+        assert "stdin" not in mock_run.call_args.kwargs
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_age_uses_separator_and_absolute_paths(
+        self, mock_run_cmd: MagicMock, tmp_path: Path
+    ) -> None:
+        source = _existing(tmp_path, "-dash.txt")
+
+        def encrypt(_cmd: list[str], **_kwargs: object) -> tuple[int, str, str]:
+            Path(f"{source}.age").write_bytes(b"cipher")
+            return 0, "", ""
+
+        mock_run_cmd.side_effect = encrypt
+        assert age_encrypt_file(source, recipient="age1abc...")[0] is True
+        cmd = mock_run_cmd.call_args.args[0]
+        assert "--" in cmd
+        assert cmd[-1] == str(source.resolve())
+        assert all(arg.startswith("/") for arg in cmd[cmd.index("--") + 1 :])
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_rhash_and_croc_use_separator(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "doc.pdf")
+
+        def make_hash(_cmd: list[str], **_kwargs: object) -> tuple[int, str, str]:
+            Path(f"{source}.sha512").write_text("a" * 128 + "  doc.pdf\n")
+            return 0, "", ""
+
+        mock_run_cmd.side_effect = make_hash
+        assert rhash_generate_hash(source, "sha512")[0] is True
+        assert "--" in mock_run_cmd.call_args.args[0]
+
+        mock_run_cmd.side_effect = None
+        mock_run_cmd.return_value = (0, "Sent.\n", "")
+        assert croc_send(source)[0] is True
+        assert ["send", "--", str(source.resolve())] == mock_run_cmd.call_args.args[0][-3:]
+
+    @patch("mycryptopony.commands.pexpect.spawn")
+    def test_minisign_has_no_separator_but_absolute_paths(
+        self, mock_spawn: MagicMock, tmp_path: Path
+    ) -> None:
+        source = _existing(tmp_path, "msg.txt")
+        key = _existing(tmp_path, "key")
+        child = MagicMock()
+        child.exitstatus = 0
+        child.signalstatus = None
+        child.before = b""
+
+        def finish() -> None:
+            Path(f"{source}.minisig").write_bytes(b"sig")
+
+        child.wait.side_effect = finish
+        mock_spawn.return_value = child
+        assert minisign_sign_file(source, None, str(key), "pw")[0] is True
+        args = mock_spawn.call_args.args[1]
+        assert "--" not in args
+        assert all(arg.startswith("/") for arg in args if arg not in {"-S", "-x", "-s", "-m"})
+
+    @patch("mycryptopony.commands.pexpect.spawn")
+    def test_passwordless_minisign_signs_on_eof(
+        self, mock_spawn: MagicMock, tmp_path: Path
+    ) -> None:
+        source = _existing(tmp_path, "msg.txt")
+        key = _existing(tmp_path, "key")
+        child = MagicMock()
+        child.exitstatus = None
+        child.signalstatus = None
+        child.before = b""
+        child.expect.return_value = 1  # EOF while waiting for Password:
+
+        def finish() -> None:
+            child.exitstatus = 0
+            Path(f"{source}.minisig").write_bytes(b"sig")
+
+        child.wait.side_effect = finish
+        mock_spawn.return_value = child
+
+        ok, msg = minisign_sign_file(source, None, str(key), passphrase="")
+
+        assert ok is True, msg
+        child.sendline.assert_not_called()
+        child.wait.assert_called_once()
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_croc_receive_destination_uses_out_and_long_timeout(
+        self, mock_run_cmd: MagicMock, tmp_path: Path
+    ) -> None:
+        destination = tmp_path / "inbox"
+        destination.mkdir()
+        mock_run_cmd.return_value = (0, "Received.\n", "")
+        assert croc_receive("puma-moral-builder", destination=destination)[0] is True
+        cmd = mock_run_cmd.call_args.args[0]
+        assert "--out" in cmd and str(destination) in cmd
+        assert mock_run_cmd.call_args.kwargs["timeout"] == 3600
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_croc_destination_must_be_existing_directory(
+        self, mock_run_cmd: MagicMock, tmp_path: Path
+    ) -> None:
+        ok, msg = croc_receive("puma-moral-builder", destination=tmp_path / "absent")
+        assert ok is False
+        assert "Destination directory not found" in msg
+        file_as_dir = _existing(tmp_path, "afile")
+        ok, msg = croc_receive("puma-moral-builder", destination=file_as_dir)
+        assert ok is False
+        assert "Destination is not a directory" in msg
+        mock_run_cmd.assert_not_called()
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_wrapper_timeout_is_forwarded(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "doc.pdf")
+        hash_file = tmp_path / "doc.pdf.sha512"
+        hash_file.write_text("a" * 128 + "  doc.pdf\n")
+        mock_run_cmd.return_value = (0, "a" * 128 + "  doc.pdf\n", "")
+        assert rhash_verify_hash(hash_file, source, timeout=7)[0] is True
+        assert mock_run_cmd.call_args.kwargs["timeout"] == 7
+
+        mock_run_cmd.return_value = (0, "Sent.\n", "")
+        assert croc_send(source, timeout=11)[0] is True
+        assert mock_run_cmd.call_args.kwargs["timeout"] == 11
+
+    @patch("mycryptopony.commands.pexpect.spawn")
+    def test_interactive_timeout_is_forwarded(self, mock_spawn: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "msg.txt")
+        child = MagicMock()
+        child.exitstatus = 0
+        child.signalstatus = None
+        child.before = b""
+
+        def finish() -> None:
+            Path(f"{source}.age").write_bytes(b"cipher")
+
+        child.wait.side_effect = finish
+        mock_spawn.return_value = child
+        assert age_encrypt_file(source, passphrase="pw", timeout=13)[0] is True
+        assert mock_spawn.call_args.kwargs["timeout"] == 13
+
+
+class TestWrapperErrorSanitizing:
+    @patch("mycryptopony.commands.run_cmd")
+    def test_croc_failure_stderr_is_sanitized(
+        self, mock_run_cmd: MagicMock, tmp_path: Path
+    ) -> None:
+        source = _existing(tmp_path, "file.txt")
+        raw = "\x1b[31m" + "x" * 500
+        mock_run_cmd.return_value = (1, "", raw)
+        ok, msg = croc_send(source)
+        assert ok is False
+        assert "\x1b" not in msg
+        assert len(msg) <= 300
