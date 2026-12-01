@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -70,3 +71,108 @@ def test_json_output_is_machine_readable() -> None:
         "key_id",
         "timestamp",
     }
+
+
+def test_record_carries_schema_version_status_and_digest() -> None:
+    record = record_from_report("Encrypt", REPORT)
+
+    assert record.schema_version == 2
+    assert record.status == "ok"
+    assert record.digest == ""
+
+
+def test_record_from_failed_report_marks_status_and_keeps_digest() -> None:
+    report = REPORT + "\n  digest        abc123\n"
+
+    record = record_from_report("Hash", report, ok=False)
+
+    assert record.status == "failed"
+    assert record.digest == "abc123"
+
+
+def test_record_sanitizes_every_string_field() -> None:
+    report = (
+        "Head\x1b[31mline\x1b[0m\n"
+        "  tool          a\x00ge\n"
+        "  input         /tmp/\x07x - 1 bytes\n"
+        "  digest        ab\x1b]0;title\x07cd\n"
+    )
+
+    record = record_from_report("Clean", report)
+    payload = records_as_json([record])
+
+    assert record.headline == "Headline"
+    assert record.tool == "age"
+    assert "\x1b" not in payload
+    assert "\x00" not in payload
+    assert "\x07" not in payload
+
+
+def test_multiline_report_values_do_not_create_new_fields() -> None:
+    report = (
+        "Hash done\n"
+        "  tool          age\n"
+        "  digest        abc\n"
+        "  tool output   first\n"
+        "  injected      value\n"
+        "  digest        deadbeef\n"
+    )
+
+    record = record_from_report("Hash", report)
+
+    assert record.tool == "age"
+    assert record.digest == "abc"
+    assert "injected" not in records_as_json([record])
+
+
+def test_duplicate_row_cannot_override_first_value() -> None:
+    report = "Hash done\n  tool          age\n  tool          evil\n"
+
+    assert record_from_report("Hash", report).tool == "age"
+
+
+def test_append_uses_owner_only_index_and_fsync(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    path = tmp_path / "nested" / "inv.jsonl"
+    synced: list[int] = []
+    monkeypatch.setattr("mycryptopony.inventory.inventory_path", lambda: path)
+    monkeypatch.setattr(os, "fsync", lambda fd: synced.append(fd))
+
+    append_record(record_from_report("Encrypt", REPORT))
+
+    assert path.is_file()
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+    assert synced
+
+
+def test_load_tolerates_old_and_unknown_fields(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    path = tmp_path / "inv.jsonl"
+    path.write_text(
+        json.dumps({"operation": "Clean", "tool": "mat2", "legacy": 1})
+        + "\n"
+        + json.dumps(
+            {
+                "operation": "Hash",
+                "status": "failed",
+                "schema_version": "bad",
+                "digest": 123,
+                "future": True,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("mycryptopony.inventory.inventory_path", lambda: path)
+
+    records = load_records()
+
+    assert len(records) == 2
+    assert records[0].schema_version == 2
+    assert records[0].status == "ok"
+    assert records[0].digest == ""
+    assert not hasattr(records[0], "legacy")
+    assert records[1].status == "failed"

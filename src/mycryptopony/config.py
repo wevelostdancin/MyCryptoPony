@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -63,10 +65,43 @@ def load_config() -> Config:
 
 
 def save_config(config: Config) -> None:
-    """Write the config as JSON, creating parent directories as needed."""
+    """Atomically write the config as JSON with owner-only permissions."""
     path = config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(asdict(config), indent=2) + "\n", encoding="utf-8")
+    directory = path.parent
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory.chmod(0o700)
+    payload = json.dumps(asdict(config), indent=2, ensure_ascii=False) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, path)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+    os.chmod(path, 0o600)
+
+
+def ensure_config() -> Path:
+    """Create the config with defaults if absent; never overwrite an existing one."""
+    path = config_path()
+    if path.exists():
+        if path.parent.is_dir():
+            path.parent.chmod(0o700)
+        os.chmod(path, 0o600)
+        return path
+    save_config(Config())
+    return path
+
+
+def save_recent_path(path: str) -> Config:
+    """Remember a path in the config and persist it immediately."""
+    config = add_recent_path(load_config(), path)
+    save_config(config)
+    return config
 
 
 def add_recent_path(config: Config, path: str) -> Config:

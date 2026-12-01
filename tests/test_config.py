@@ -1,12 +1,21 @@
 """Tests for stdlib JSON configuration."""
 
 import json
+import os
 from pathlib import Path
 
 import pytest
 
 from mycryptopony import config as config_module
-from mycryptopony.config import Config, add_recent_path, config_path, load_config, save_config
+from mycryptopony.config import (
+    Config,
+    add_recent_path,
+    config_path,
+    ensure_config,
+    load_config,
+    save_config,
+    save_recent_path,
+)
 
 
 @pytest.fixture
@@ -113,3 +122,81 @@ def test_add_recent_path_new_entry_keeps_ten() -> None:
     assert len(cfg.recent_paths) == 10
     assert cfg.recent_paths[0] == "/tmp/new"
     assert cfg.recent_paths[-1] == "/tmp/p8"
+
+
+def test_ensure_config_creates_defaults_with_owner_only_permissions(conf_path: Path) -> None:
+    assert not conf_path.exists()
+
+    assert ensure_config() == conf_path
+
+    assert json.loads(conf_path.read_text(encoding="utf-8")) == Config().__dict__
+    assert conf_path.stat().st_mode & 0o777 == 0o600
+    assert conf_path.parent.stat().st_mode & 0o777 == 0o700
+
+
+def test_ensure_config_never_overwrites_existing_config(conf_path: Path) -> None:
+    conf_path.parent.mkdir(parents=True)
+    conf_path.write_text('{"hash_algorithm": "blake3"}', encoding="utf-8")
+
+    assert ensure_config() == conf_path
+    assert conf_path.read_text(encoding="utf-8") == '{"hash_algorithm": "blake3"}'
+
+
+def test_save_config_replaces_atomically_with_fsynced_owner_only_temp(
+    conf_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_replace = os.replace
+    seen: dict[str, object] = {}
+    fsynced: list[int] = []
+
+    def spy_replace(src: str, dst: str) -> None:
+        temp = Path(src)
+        seen["temp_parent"] = temp.parent
+        seen["temp_mode"] = temp.stat().st_mode & 0o777
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", spy_replace)
+    monkeypatch.setattr(os, "fsync", lambda fd: fsynced.append(fd))
+
+    save_config(Config(hash_algorithm="blake3"))
+
+    assert seen["temp_parent"] == conf_path.parent
+    assert seen["temp_mode"] == 0o600
+    assert fsynced
+    assert conf_path.stat().st_mode & 0o777 == 0o600
+    assert not list(conf_path.parent.glob("*.tmp"))
+
+
+def test_save_config_keeps_original_on_failed_replace(
+    conf_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conf_path.parent.mkdir(parents=True)
+    conf_path.write_text("ORIGINAL", encoding="utf-8")
+
+    def fail(src: str, dst: str) -> None:
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(os, "replace", fail)
+
+    with pytest.raises(OSError):
+        save_config(Config(hash_algorithm="blake3"))
+
+    assert conf_path.read_text(encoding="utf-8") == "ORIGINAL"
+    assert not list(conf_path.parent.glob("*.tmp"))
+
+
+def test_save_recent_path_updates_and_persists(conf_path: Path) -> None:
+    save_recent_path("/tmp/alpha")
+    save_recent_path("/tmp/beta")
+
+    assert load_config().recent_paths == ["/tmp/beta", "/tmp/alpha"]
+    assert conf_path.stat().st_mode & 0o777 == 0o600
+
+
+def test_save_recent_path_caps_at_ten(conf_path: Path) -> None:
+    for index in range(12):
+        save_recent_path(f"/tmp/p{index}")
+
+    recent = load_config().recent_paths
+    assert len(recent) == 10
+    assert recent[0] == "/tmp/p11"
