@@ -24,8 +24,11 @@ from textual.app import App, ComposeResult
 from mycryptopony.commands import (
     age_decrypt_file,
     age_encrypt_file,
+    mat2_clean_file,
     minisign_sign_file,
     minisign_verify_file,
+    rhash_generate_hash,
+    rhash_verify_hash,
     sanitize_control,
 )
 from mycryptopony.inventory import append_record, load_records, record_from_report
@@ -323,6 +326,48 @@ def test_unseal_rejects_duplicate_manifest(tmp_path: Path, age_identity: tuple[P
     assert ok is False
     assert "Duplicate member" in message
     assert not (tmp_path / "duplicate-out.txt").exists()
+
+
+# --- mat2 and rhash: real metadata and hash tools ---------------------------
+
+
+@pytest.mark.skipif(shutil.which("mat2") is None, reason="mat2 is not installed")
+def test_mat2_clean_creates_owner_only_copy_and_refuses_overwrite(tmp_path: Path) -> None:
+    source = tmp_path / "photo.txt"
+    source.write_text("metadata to strip", encoding="utf-8")
+
+    ok, message = mat2_clean_file(source)
+    assert ok is True, message
+    cleaned = tmp_path / "photo.cleaned.txt"
+    assert cleaned.is_file() and cleaned.stat().st_size > 0
+    assert stat.S_IMODE(cleaned.stat().st_mode) == 0o600
+
+    ok, message = mat2_clean_file(source)
+    assert ok is False
+    assert "already exists" in message
+
+
+@pytest.mark.skipif(shutil.which("rhash") is None, reason="rhash is not installed")
+def test_rhash_generate_verify_and_detect_tampering(tmp_path: Path) -> None:
+    source = tmp_path / "data.bin"
+    source.write_bytes(b"payload bytes")
+
+    ok, message = rhash_generate_hash(source, "sha512")
+    assert ok is True, message
+    hash_file = tmp_path / "data.bin.sha512"
+    assert hash_file.is_file() and hash_file.stat().st_size > 0
+
+    ok, message = rhash_verify_hash(hash_file, source)
+    assert ok is True, message
+
+    source.write_bytes(b"tampered bytes")
+    ok, message = rhash_verify_hash(hash_file, source)
+    assert ok is False
+    assert "mismatch" in message.lower()
+
+    ok, message = rhash_generate_hash(source, "sha512")
+    assert ok is False
+    assert "already exists" in message
 
 
 # --- CLI, sanitisation and inventory (no external tools needed) --------------
