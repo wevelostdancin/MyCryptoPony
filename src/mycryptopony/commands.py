@@ -19,6 +19,7 @@ DEFAULT_CMD_TIMEOUT = 300
 # Interactive tools must answer a prompt quickly; a slow answer is a bug, not a slow operation.
 PROMPT_TIMEOUT = 20
 _MAX_MESSAGE = 2000
+_ERROR_MAX = 300
 TOOLS = ("age", "minisign", "mat2", "rhash", "croc")
 
 _HASH_ALGORITHMS = frozenset({"sha512", "blake3"})
@@ -37,7 +38,9 @@ def sanitize_control(text: str, *, limit: int = _MAX_MESSAGE) -> str:
     cleaned = _ANSI_RE.sub("", text)
     cleaned = cleaned.replace("\r\n", "\n").replace("\r", "\n")
     cleaned = _CONTROL_RE.sub("", cleaned).strip()
-    return cleaned[:limit] + ("..." if len(cleaned) > limit else "")
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: max(0, limit - 3)] + "..."
 
 
 def is_valid_croc_code(code: str) -> bool:
@@ -105,12 +108,50 @@ def run_cmd(
         return 1, "", f"Could not run {program}: {exc}"
 
 
-def _child_output(child: pexpect.spawn[bytes]) -> str:
-    """Decode the child's last output buffer without interpreting it."""
+def _safe_message(text: str) -> str:
+    """Make an error message single-line, control-free and short."""
+    return sanitize_control(text, limit=_ERROR_MAX).replace("\n", " ")
+
+
+def _nonempty_file(path: Path) -> bool:
+    """Post-flight check: the promised artifact exists and holds bytes."""
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _child_output(child: pexpect.spawn[bytes], responses: list[str] | None = None) -> str:
+    """Decode the child buffer, redact answers, strip escapes and cap the size."""
     text = child.before or ""
     if isinstance(text, bytes):
-        return text.decode("utf-8", errors="replace")
-    return str(text)
+        result = text.decode("utf-8", errors="replace")
+    else:
+        result = str(text)
+    for response in responses or ():
+        if response:
+            result = result.replace(response, "***")
+    return _safe_message(result)
+
+
+def _child_exit_ok(child: pexpect.spawn[bytes]) -> bool:
+    """pexpect sets these only after wait(); a signal is never success."""
+    return child.exitstatus == 0 and not isinstance(child.signalstatus, int)
+
+
+def _child_result(
+    tool: str,
+    child: pexpect.spawn[bytes],
+    success: str,
+    responses: list[str],
+) -> tuple[bool, str]:
+    """Interpret the child state after EOF and wait()."""
+    if isinstance(child.signalstatus, int):
+        return False, f"{tool} terminated by signal {child.signalstatus}"
+    if child.exitstatus == 0:
+        return True, success
+    detail = _child_output(child, responses)
+    return False, detail or f"{tool} exited with status {child.exitstatus}"
 
 
 def _run_interactive(
@@ -118,29 +159,62 @@ def _run_interactive(
     args: list[str],
     steps: list[tuple[str, str]],
     success: str,
+    *,
+    timeout: int | None = None,
+    eof_success_file: Path | None = None,
 ) -> tuple[bool, str]:
-    """Answer prompts for an interactive tool and always close the child.
+    """Answer prompts; wait for the child before trusting its exit status.
 
-    Responses (which may be passphrases) are sent to the child only; they are
-    never included in a returned message.
+    Prompts get PROMPT_TIMEOUT, the operation gets the timeout argument. Answers
+    (passphrases) are sent to the child only and are redacted from any message.
     """
+    effective = timeout or DEFAULT_CMD_TIMEOUT
+    responses = [response for _, response in steps]
     child: pexpect.spawn[bytes] | None = None
     try:
-        child = pexpect.spawn(tool, args, timeout=DEFAULT_CMD_TIMEOUT)
+        child = pexpect.spawn(tool, args, timeout=effective)
         for prompt, response in steps:
-            child.expect(prompt)
+            try:
+                index = child.expect([prompt, pexpect.EOF], timeout=PROMPT_TIMEOUT)
+            except pexpect.TIMEOUT:
+                return False, f"{tool} did not prompt within {PROMPT_TIMEOUT}s"
+            if index == 1:
+                # A passwordless key exits before asking: wait() reveals the status.
+                child.wait()
+                if (
+                    eof_success_file is not None
+                    and _child_exit_ok(child)
+                    and _nonempty_file(eof_success_file)
+                ):
+                    return True, success
+                return False, (
+                    f"{tool} did not ask for a passphrase (possibly a key without a password)"
+                )
             child.sendline(response)
-        child.expect(pexpect.EOF)
-        if child.exitstatus == 0:
-            return True, success
-        return False, _child_output(child) or f"{tool} exited with status {child.exitstatus}"
+        try:
+            child.expect(pexpect.EOF, timeout=effective)
+        except pexpect.TIMEOUT:
+            return False, f"{tool} operation timed out after {effective}s"
+        # pexpect 4.9 leaves exitstatus None until wait(): reap explicitly.
+        child.wait()
+        if (
+            eof_success_file is not None
+            and _child_exit_ok(child)
+            and not _nonempty_file(eof_success_file)
+        ):
+            return False, f"{tool} reported success but created no output"
+        return _child_result(tool, child, success, responses)
+    except pexpect.EOF:
+        return False, f"{tool} did not ask for a passphrase (possibly a key without a password)"
+    except pexpect.TIMEOUT:
+        return False, f"{tool} operation timed out after {effective}s"
     except pexpect.ExceptionPexpect as exc:
         message = str(exc)
         if "not found" in message or "not executable" in message:
             return False, f"{tool} not found: brew install {tool}"
-        return False, f"Interaction error with {tool}: {message}"
+        return False, _safe_message(f"Interaction error with {tool}: {message}")
     except OSError as exc:
-        return False, f"Could not run {tool}: {exc}"
+        return False, _safe_message(f"Could not run {tool}: {exc}")
     finally:
         if child is not None:
             child.close()

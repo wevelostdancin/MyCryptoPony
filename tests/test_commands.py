@@ -15,6 +15,7 @@ from mycryptopony.commands import (
     TOOLS,
     _extract_hex_digest,
     _get_algorithm_from_extension,
+    _run_interactive,
     age_decrypt_file,
     age_encrypt_file,
     check_tools,
@@ -133,6 +134,7 @@ class TestAgeEncryptFile:
     def test_passphrase_success(self, mock_spawn: MagicMock) -> None:
         mock_child = MagicMock()
         mock_child.exitstatus = 0
+        mock_child.signalstatus = None
         mock_child.before = b""
         mock_spawn.return_value = mock_child
 
@@ -187,6 +189,7 @@ class TestAgeDecryptFile:
     def test_passphrase_success(self, mock_spawn: MagicMock) -> None:
         mock_child = MagicMock()
         mock_child.exitstatus = 0
+        mock_child.signalstatus = None
         mock_child.before = b""
         mock_spawn.return_value = mock_child
 
@@ -238,6 +241,7 @@ class TestMinisignSignFile:
     def test_success(self, mock_spawn: MagicMock) -> None:
         mock_child = MagicMock()
         mock_child.exitstatus = 0
+        mock_child.signalstatus = None
         mock_child.before = b""
         mock_spawn.return_value = mock_child
 
@@ -598,3 +602,113 @@ class TestDetailedReports:
         ok, msg = croc_send(payload)
         assert ok is True
         assert "puma-moral-builder" in msg and "bytes" in msg
+
+
+# ---------------------------------------------------------------------------
+# Interactive runner: exit status, timeouts and secret redaction
+# ---------------------------------------------------------------------------
+class TestInteractiveHardening:
+    @patch("mycryptopony.commands.pexpect.spawn")
+    def test_exitstatus_none_until_wait(self, mock_spawn: MagicMock, tmp_path: Path) -> None:
+        """Regression: pexpect 4.9 reports exitstatus None until wait() is called."""
+        source = tmp_path / "msg.txt"
+        source.write_text("hello")
+        child = MagicMock()
+        child.exitstatus = None
+        child.signalstatus = None
+        child.before = b""
+        child.wait.side_effect = lambda: setattr(child, "exitstatus", 0)
+        mock_spawn.return_value = child
+
+        ok, msg = age_encrypt_file(source, passphrase="secret")
+
+        assert ok is True, msg
+        child.wait.assert_called_once()
+        mock_child_close = child.close
+        mock_child_close.assert_called_once()
+
+    @patch("mycryptopony.commands.pexpect.spawn")
+    def test_signal_is_not_success(self, mock_spawn: MagicMock, tmp_path: Path) -> None:
+        source = tmp_path / "msg.txt"
+        source.write_text("hello")
+        child = MagicMock()
+        child.exitstatus = 0
+        child.signalstatus = 9
+        child.before = b"killed"
+        mock_spawn.return_value = child
+
+        ok, msg = age_encrypt_file(source, passphrase="secret")
+
+        assert ok is False
+        assert "terminated by signal 9" in msg
+
+    @patch("mycryptopony.commands.pexpect.spawn")
+    def test_answer_is_redacted_from_failure(self, mock_spawn: MagicMock, tmp_path: Path) -> None:
+        source = tmp_path / "msg.txt"
+        source.write_text("hello")
+        child = MagicMock()
+        child.exitstatus = 1
+        child.signalstatus = None
+        child.before = b"Enter passphrase: supersecret\r\nbad password\n"
+        mock_spawn.return_value = child
+
+        ok, msg = age_encrypt_file(source, passphrase="supersecret")
+
+        assert ok is False
+        assert "supersecret" not in msg
+        assert "***" in msg
+
+    @patch("mycryptopony.commands.pexpect.spawn")
+    def test_eof_before_prompt_has_distinct_message(
+        self, mock_spawn: MagicMock, tmp_path: Path
+    ) -> None:
+        source = tmp_path / "msg.txt"
+        source.write_text("hello")
+        child = MagicMock()
+        child.exitstatus = 1
+        child.signalstatus = None
+        child.before = b""
+        child.expect.side_effect = [1]
+        mock_spawn.return_value = child
+
+        ok, msg = age_encrypt_file(source, passphrase="secret")
+
+        assert ok is False
+        assert "did not ask for a passphrase" in msg
+        assert "without a password" in msg
+
+    @patch("mycryptopony.commands.pexpect.spawn")
+    def test_prompt_timeout_message(self, mock_spawn: MagicMock) -> None:
+        child = MagicMock()
+        child.expect.side_effect = pexpect.TIMEOUT("prompt")
+        mock_spawn.return_value = child
+
+        ok, msg = _run_interactive("age", ["x"], [("passphrase", "pw")], "ok")
+
+        assert ok is False
+        assert msg == "age did not prompt within 20s"
+        assert child.expect.call_args.kwargs["timeout"] == 20
+
+    @patch("mycryptopony.commands.pexpect.spawn")
+    def test_operation_timeout_uses_given_timeout(self, mock_spawn: MagicMock) -> None:
+        child = MagicMock()
+        child.expect.side_effect = [0, pexpect.TIMEOUT("eof")]
+        mock_spawn.return_value = child
+
+        ok, msg = _run_interactive("age", ["x"], [("passphrase", "pw")], "ok", timeout=5)
+
+        assert ok is False
+        assert msg == "age operation timed out after 5s"
+        assert mock_spawn.call_args.kwargs["timeout"] == 5
+
+    @patch("mycryptopony.commands.pexpect.spawn")
+    def test_pexpect_exception_is_short_and_control_free(self, mock_spawn: MagicMock) -> None:
+        child = MagicMock()
+        child.expect.side_effect = pexpect.ExceptionPexpect("\x1b[31m" + "x" * 500)
+        mock_spawn.return_value = child
+
+        ok, msg = _run_interactive("age", ["x"], [], "ok")
+
+        assert ok is False
+        assert len(msg) <= 300
+        assert "\x1b" not in msg
