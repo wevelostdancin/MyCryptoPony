@@ -1,0 +1,31 @@
+name: CI
+
+on: [push, pull_request]
+
+# Минимальные права для всех job; повышение — только точечно в нужной job.
+permissions:
+  contents: read
+
+# Не держать несколько устаревших прогонов на один ref.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    # Это имя сделать required status check для main (strict).
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UV_FROZEN: "1"   # uv run внутри check.sh не должен переписать uv.lock
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv lock --check
+      - run: uv sync --frozen
+      - run: ./scripts/check.sh

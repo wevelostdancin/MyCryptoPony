@@ -4,143 +4,107 @@
   <img src="logo/logo.PNG" alt="MyCryptoPony Logo" width="200">
 </p>
 
-A friendly terminal UI (TUI) that wraps five powerful cryptography and privacy CLI tools — [`age`](https://github.com/FiloSottile/age), [`minisign`](https://jedisct1.github.io/minisign/), [`mat2`](https://0xacab.org/jvoisin/mat2), [`rhash`](https://github.com/rhash/RHash), and [`croc`](https://github.com/schollz/croc) — into a single, easy-to-use menu.
+A friendly terminal UI (TUI) that wraps five cryptography and privacy CLI tools — [age](https://github.com/FiloSottile/age), [minisign](https://jedisct1.github.io/minisign/), [mat2](https://0xacab.org/jvoisin/mat2), [rhash](https://github.com/rhash/RHash), and [croc](https://github.com/schollz/croc) — into a single menu.
 
 ![Python](https://img.shields.io/badge/python-3.10+-blue)
 ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-## ✨ Features
+## Features
 
-- **🔏 Age Encryption & Decryption**: Secure file encryption via passphrase or public key (non-blocking UI via `pexpect`).
-- **✍️ Minisign Signing & Verification**: Cryptographic file signatures with default key path support (`~/.minisign/`).
-- **🪄 Metadata Cleaning (mat2)**: Strips hidden metadata (GPS, author, EXIF) from PDFs and images, creating a safe `.cleaned` copy.
-- **🔎 Hash Generation & Verification (rhash)**: Generates and verifies SHA-512 or BLAKE3 checksums, automatically saving them to standard `.algo` files.
-- **📤 Secure File Transfer (croc)**: Send files/folders and instantly get a human-readable code phrase for the recipient.
-- **📂 Built-in File Browser**: Modal directory tree picker starting from the root (`/`), allowing easy navigation to external drives (`/Volumes/`).
+- **Age encryption/decryption** — passphrase or public key, non-blocking password prompts via `pexpect`.
+- **Minisign signing/verification** — with the default key path `~/.minisign/`.
+- **Metadata cleaning (mat2)** — creates a safe `.cleaned` copy, leaving the original untouched.
+- **Hashes (rhash)** — generate/verify SHA-512 or BLAKE3 checksums in standard `.algo` files.
+- **Secure transfer (croc)** — send files/folders and get a human-readable receive code.
+- **Built-in file browser** — modal directory tree starting at `/`, including `/Volumes/` on macOS.
 
-## 📦 Requirements
+## Requirements
 
-### System dependencies (install via Homebrew on macOS)
+- Python 3.10+ and [uv](https://docs.astral.sh/uv/) for the managed local environment.
+- System tools (macOS/Homebrew):
 
-```bash
-brew install age minisign mat2 rhash croc
-```
+      brew install age minisign mat2 rhash croc
 
-### Python dependencies
+## Installation
 
-```bash
-pip install -e ".[dev]"
-```
+    git clone https://github.com/wevelostdancin/MyCryptoPony.git
+    cd MyCryptoPony
+    uv sync
 
-Python **3.10+** is required.
+`uv sync` creates a local `.venv` and installs pinned dependencies from `uv.lock`.
+The lock file is committed — never edit it by hand; use `uv add <pkg>` / `uv remove <pkg>`.
 
-## 🚀 Installation
+## Usage
 
-```bash
-git clone https://github.com/wevelostdancin/MyCryptoPony.git
-cd MyCryptoPony
-pip install -e ".[dev]"
-chmod +x mycryptopony.py
-```
+    uv run mycryptopony
 
-## 💻 Usage
+or run the script directly:
 
-```bash
-./mycryptopony.py
-```
+    uv run python mycryptopony.py
 
-You will see the main menu:
+Main menu: Encrypt, Decrypt, Sign, Verify, Hash Gen, Hash Verify, Clean, Send, Receive, Exit.
+`Tab` / `Shift+Tab` navigate widgets, `Enter` activates, `Esc` closes a modal or goes back.
 
-```
-MyCryptoPony
-Cryptographic Toolkit
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-[📁 Encrypt]
-[🔓 Decrypt]
-[✍️ Sign]
-[✅ Verify]
-[🔎 Hash Gen]
-[🔍 Hash Verify]
-[🪄 Clean]
-[📤 Send]
-[ Receive]
-[❌ Exit]
-```
+### Generating an age keypair
 
-## 🧪 Testing
+    age-keygen -o key.txt          # private key — keep it secret
+    age-keygen -y key.txt          # matching public key
 
-Run unit tests (no external tools required):
-```bash
-pytest
-```
-Run code quality checks:
-```bash
-ruff check .
-ruff format .
-mypy .
-```
+Use the public key as the recipient when encrypting and `key.txt` as the identity when decrypting.
 
-### Keyboard shortcuts
+### Generating a minisign keypair
 
-- `Tab` / `Shift+Tab` — navigate between widgets
-- `Enter` — activate focused button or submit a form
-- `Esc` — go back / close modal
+    minisign -G                    # prompts for a passphrase
 
-### Generating an age keypair (for key-based encryption)
+This creates `~/.minisign/minisign.key` (secret) and `~/.minisign/minisign.pub` (shareable).
 
-```bash
-age-keygen -o key.txt          # creates a private key file
-age-keygen -y key.txt          # prints the matching public key
-```
+## Development
 
-Use the public key as the recipient when encrypting, and the `key.txt` file as the identity when decrypting.
+The project follows the `newproj agent` contract. One command is the whole local gate, identical to CI:
 
-### Generating a minisign keypair (for signing files)
+    make check    # uv lock --check, ruff, format, mypy, pytest+coverage, bandit, pip-audit, detect-secrets, diff --check
+    make fast     # quick pre-commit cycle
+    make fix      # explicit ruff/format autofix
 
-If you plan to use the signing features, generate a keypair once. The app defaults to `~/.minisign/`:
+Add dependencies with `uv add <pkg>`; dev-only tools with `uv add --dev <pkg>`. Both update `pyproject.toml` and `uv.lock`.
+Without network access, run `SKIP_NETWORK=1 make check` — `pip-audit` is skipped with a message.
 
-```bash
-# Generate a new keypair (you will be prompted for a passphrase)
-minisign -G
+Git hooks are configured via `core.hooksPath = .githooks` (`pre-commit`: fast, `pre-push`: full). After a fresh clone, re-run:
 
-# This creates:
-# ~/.minisign/minisign.key  (Keep this secret!)
-# ~/.minisign/minisign.pub   (Share this to verify your signatures)
-```
+    git config core.hooksPath .githooks
 
-## 🏗️ Project structure
+CI runs `make check` on every push and PR; Dependabot updates uv and Actions weekly. CodeQL is configured in `.github/workflows/codeql.yml` (on private repos it requires GitHub Code Security).
 
-```
-MyCryptoPony/
-├── mycryptopony.py       # Main application
-├── pyproject.toml        # Project configuration and dependencies
-── tests/
-│   └── test_commands.py  # Unit tests
-├── .gitignore            # Git ignore rules (excludes .age, .minisig, etc.)
-└── README.md             # This file
-```
+## Project structure
 
-## ⚙️ How it works
+    mycryptopony.py          # application and command wrappers
+    tests/test_commands.py   # unit tests (external tools are mocked)
+    pyproject.toml           # metadata, dependencies, tool configuration
+    uv.lock                  # pinned, reproducible environment
+    scripts/check.sh         # single local/CI verification cycle
+    .githooks/               # pre-commit and pre-push gates
+    .github/                 # CI, Dependabot, CodeQL
+    AGENTS.md                # agent development contract
+    logo/                    # project logo
+    LICENSE                  # MIT
 
-- Non-blocking Passwords: `age` and `minisign` require interactive password prompts. MyCryptoPony uses `pexpect` with list-based arguments (no shell injection risk) in a background thread (`asyncio.to_thread`) to handle this securely without freezing the TUI or leaking passwords to process lists (`ps aux`). All subprocess calls include a 5-minute timeout to prevent hanging;
-- Safe Metadata Cleaning: `mat2` is invoked to create a `.cleaned` copy of the file, leaving the original untouched to prevent accidental data loss;
-- Standardized Hashing: `rhash` is used with the `-o` flag to automatically generate standard checksum files (e.g., document.pdf.sha512), which can be immediately used by the "Verify hash" screen or standard CLI tools;
-- External Drive Support: The file picker roots at `/`, ensuring you can navigate to `/Volumes/YourUSBDrive` on macOS without workarounds.
+## How it works
 
-## 🤝 Contributing
+- Passwords for `age` and `minisign` go through `pexpect` with list-based arguments (no shell injection, no passwords in `ps aux`) in a background thread, so the TUI stays responsive; every subprocess call has a 5-minute timeout.
+- `mat2` writes a `.cleaned` copy; the original is never modified.
+- `rhash` uses `-o` to write standard checksum files that the Verify screen can consume directly.
+- The file picker starts at `/` so external drives under `/Volumes/` are reachable.
 
-Issues and pull requests are welcome. For major changes, please open an issue first to discuss what you would like to change.
+## License
 
-## 📄 License
+MIT — see [LICENSE](LICENSE).
 
-This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
-
-## 🙏 Acknowledgements
+## Acknowledgements
 
 - [age](https://github.com/FiloSottile/age) by Filippo Valsorda
 - [minisign](https://jedisct1.github.io/minisign/) by Frank Denis
-- [mat2](https://github.com/tpet/mat2) by Julien Voisin
+- [mat2](https://0xacab.org/jvoisin/mat2) by Julien Voisin
 - [RHash](https://github.com/rhash/RHash) by Aleksey Kravchenko
 - [croc](https://github.com/schollz/croc) by Zack Scholl
 - [Textual](https://github.com/Textualize/textual) by Textualize

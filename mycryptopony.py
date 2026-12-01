@@ -3,9 +3,12 @@
 MyCryptoPony - a terminal UI for age, minisign, mat2, rhash, and croc.
 Requires: textual, pexpect, age, minisign, mat2, rhash, croc
 """
+
 import asyncio
 import re
-import subprocess
+
+# External commands are always built as argument lists; no shell is involved.
+import subprocess  # nosec B404
 from pathlib import Path
 
 import pexpect
@@ -22,10 +25,10 @@ from textual.widgets import (
     Input,
     Label,
     Select,
-    Static,
 )
 
 DEFAULT_CMD_TIMEOUT = 300
+
 
 # ----------------------------
 # Base form screen
@@ -60,6 +63,7 @@ class BaseFormScreen(Screen[None]):
     async def on_submit(self) -> None:
         pass
 
+
 # ----------------------------
 # File / folder picker modal
 # ----------------------------
@@ -91,6 +95,7 @@ class FilePickerModal(ModalScreen[str | None]):
     @on(Button.Pressed, "#cancel")
     def cancel(self) -> None:
         self.dismiss(None)
+
 
 # ----------------------------
 # Reusable path input widget
@@ -135,13 +140,15 @@ class PathInput(Horizontal):
         if path:
             self.query_one(f"#{self._input_id}", Input).value = path
 
+
 # ----------------------------
 # External command helpers
 # ----------------------------
 def run_cmd(cmd: list[str], input_data: bytes | None = None) -> tuple[int, str, str]:
     """Run a command and return (returncode, stdout, stderr)."""
     try:
-        proc = subprocess.run(
+        # cmd is a list; subprocess.run uses shell=False by default.
+        proc = subprocess.run(  # nosec B603
             cmd,
             input=input_data,
             capture_output=True,
@@ -158,6 +165,7 @@ def run_cmd(cmd: list[str], input_data: bytes | None = None) -> tuple[int, str, 
     except subprocess.TimeoutExpired:
         return 1, "", f"Command timed out after {DEFAULT_CMD_TIMEOUT} seconds."
 
+
 def _extract_hex_digest(text: str) -> str | None:
     """Extract the first hex digest (>=64 chars) from rhash output or hash file."""
     for line in text.splitlines():
@@ -169,11 +177,13 @@ def _extract_hex_digest(text: str) -> str | None:
             return match.group(0).lower()
     return None
 
+
 def _get_algorithm_from_extension(hash_file_path: Path) -> str | None:
     """Map hash file extension to algorithm name."""
     ext = hash_file_path.suffix.lower()
     mapping = {".sha512": "sha512", ".blake3": "blake3"}
     return mapping.get(ext)
+
 
 def age_encrypt_file(
     input_path: Path,
@@ -196,7 +206,7 @@ def age_encrypt_file(
             child.expect("Confirm passphrase")
             child.sendline(passphrase)
             child.expect(pexpect.EOF)
-            
+
             if child.exitstatus == 0:
                 return True, f"Encrypted: {output_path}"
             before_text = child.before or ""
@@ -207,18 +217,24 @@ def age_encrypt_file(
             return False, f"Interaction error with age: {e}"
         except FileNotFoundError:
             return False, "Command 'age' not found. Install via: brew install age"
-            
+
     if recipient:
         cmd = [
-            "age", "--encrypt", "--output", str(output_path),
-            "--recipient", recipient, str(input_path),
+            "age",
+            "--encrypt",
+            "--output",
+            str(output_path),
+            "--recipient",
+            recipient,
+            str(input_path),
         ]
         code, _, err = run_cmd(cmd)
         if code == 0:
             return True, f"Encrypted: {output_path}"
         return False, err
-        
+
     return False, "Neither passphrase nor recipient specified"
+
 
 def age_decrypt_file(
     input_path: Path,
@@ -243,7 +259,7 @@ def age_decrypt_file(
             child.expect("Enter passphrase")
             child.sendline(passphrase)
             child.expect(pexpect.EOF)
-            
+
             if child.exitstatus == 0:
                 return True, f"Decrypted: {output_path}"
             before_text = child.before or ""
@@ -254,18 +270,24 @@ def age_decrypt_file(
             return False, f"Interaction error with age: {e}"
         except FileNotFoundError:
             return False, "Command 'age' not found. Install via: brew install age"
-            
+
     if identity:
         cmd = [
-            "age", "--decrypt", "--output", str(output_path),
-            "--identity", str(identity), str(input_path),
+            "age",
+            "--decrypt",
+            "--output",
+            str(output_path),
+            "--identity",
+            str(identity),
+            str(input_path),
         ]
         code, _, err = run_cmd(cmd)
         if code == 0:
             return True, f"Decrypted: {output_path}"
         return False, err
-        
+
     return False, "Passphrase or identity file required"
+
 
 def minisign_sign_file(
     input_path: Path,
@@ -287,7 +309,7 @@ def minisign_sign_file(
         child.expect(r"[Pp]assword:")
         child.sendline(passphrase)
         child.expect(pexpect.EOF)
-        
+
         if child.exitstatus == 0:
             return True, f"Signature created: {sig_path}"
         before_text = child.before or ""
@@ -299,17 +321,19 @@ def minisign_sign_file(
     except FileNotFoundError:
         return False, "Command 'minisign' not found. Install via: brew install minisign"
 
+
 def minisign_verify_file(
     input_path: Path, sig_path: Path, pub_key_path: str | None
 ) -> tuple[bool, str]:
     if not pub_key_path or not pub_key_path.strip():
         pub_key_path = str(Path.home() / ".minisign" / "minisign.pub")
-        
+
     cmd = ["minisign", "-V", "-x", str(sig_path), "-p", pub_key_path, "-m", str(input_path)]
     code, _, err = run_cmd(cmd)
     if code == 0:
         return True, "Signature is valid"
     return False, err or "Signature verification failed"
+
 
 def mat2_clean_file(input_path: Path) -> tuple[bool, str]:
     cmd = ["mat2", str(input_path)]
@@ -319,6 +343,7 @@ def mat2_clean_file(input_path: Path) -> tuple[bool, str]:
         return True, f"Metadata cleaned. Created: {cleaned_path}"
     return False, err or "Failed to clean metadata"
 
+
 def rhash_generate_hash(input_path: Path, algorithm: str) -> tuple[bool, str]:
     output_path = input_path.with_suffix(f"{input_path.suffix}.{algorithm}")
     cmd = ["rhash", f"--{algorithm}", "-o", str(output_path), str(input_path)]
@@ -326,6 +351,7 @@ def rhash_generate_hash(input_path: Path, algorithm: str) -> tuple[bool, str]:
     if code == 0:
         return True, f"Hash generated and saved to: {output_path}"
     return False, err or "Failed to generate hash"
+
 
 def rhash_verify_hash(hash_file_path: Path, target_file_path: Path) -> tuple[bool, str]:
     """Verify that target_file_path matches the hash recorded in hash_file_path."""
@@ -355,6 +381,7 @@ def rhash_verify_hash(hash_file_path: Path, target_file_path: Path) -> tuple[boo
         return True, "Hash matches successfully"
     return False, "Hash mismatch: file does not match the recorded hash"
 
+
 def croc_send(path: Path) -> tuple[bool, str]:
     cmd = ["croc", "--yes", "send", str(path)]
     code, out, err = run_cmd(cmd)
@@ -366,12 +393,14 @@ def croc_send(path: Path) -> tuple[bool, str]:
         return True, "Sent (code not found in output)"
     return False, err
 
+
 def croc_receive(code_str: str) -> tuple[bool, str]:
     cmd = ["croc", "--yes", "--overwrite", code_str]
     code_r, _, err = run_cmd(cmd)
     if code_r == 0:
         return True, "Received successfully"
     return False, err
+
 
 # ----------------------------
 # Concrete screens
@@ -426,6 +455,7 @@ class EncryptScreen(BaseFormScreen):
         if ok:
             self.app.pop_screen()
 
+
 class DecryptScreen(BaseFormScreen):
     def create_form(self) -> Vertical:
         return Vertical(
@@ -462,15 +492,14 @@ class DecryptScreen(BaseFormScreen):
             if not id_path.is_file():
                 self.notify("Identity file not found", severity="error")
                 return
-            ok, msg = await asyncio.to_thread(
-                age_decrypt_file, in_path, out_path, identity=id_path
-            )
+            ok, msg = await asyncio.to_thread(age_decrypt_file, in_path, out_path, identity=id_path)
         else:
             ok, msg = False, "Please specify a passphrase or identity file"
 
         self.notify(msg, severity="information" if ok else "error")
         if ok:
             self.app.pop_screen()
+
 
 class SignScreen(BaseFormScreen):
     def create_form(self) -> Vertical:
@@ -514,6 +543,7 @@ class SignScreen(BaseFormScreen):
         if ok:
             self.app.pop_screen()
 
+
 class VerifyScreen(BaseFormScreen):
     def create_form(self) -> Vertical:
         default_pub = str(Path.home() / ".minisign" / "minisign.pub")
@@ -543,12 +573,11 @@ class VerifyScreen(BaseFormScreen):
             self.notify("File or signature not found", severity="error")
             return
 
-        ok, msg = await asyncio.to_thread(
-            minisign_verify_file, in_path, sig_path, pub_str
-        )
+        ok, msg = await asyncio.to_thread(minisign_verify_file, in_path, sig_path, pub_str)
         self.notify(msg, severity="information" if ok else "error")
         if ok:
             self.app.pop_screen()
+
 
 class CleanScreen(BaseFormScreen):
     def create_form(self) -> Vertical:
@@ -574,6 +603,7 @@ class CleanScreen(BaseFormScreen):
         if ok:
             self.app.pop_screen()
 
+
 class HashGenScreen(BaseFormScreen):
     def create_form(self) -> Vertical:
         return Vertical(
@@ -595,14 +625,14 @@ class HashGenScreen(BaseFormScreen):
         path_str = self.query_one("#input_path", Input).value
         algorithm_select = self.query_one("#algorithm_select", Select)
         algorithm_value = algorithm_select.value
-        
+
         if not path_str:
             self.notify("Please specify a file", severity="error")
             return
         if algorithm_value is None or algorithm_value is Select.BLANK:
             self.notify("Please select an algorithm", severity="error")
             return
-        
+
         algorithm = str(algorithm_value)
 
         in_path = Path(path_str).expanduser()
@@ -614,6 +644,7 @@ class HashGenScreen(BaseFormScreen):
         self.notify(msg, severity="information" if ok else "error", timeout=15)
         if ok:
             self.app.pop_screen()
+
 
 class HashVerifyScreen(BaseFormScreen):
     def create_form(self) -> Vertical:
@@ -643,6 +674,7 @@ class HashVerifyScreen(BaseFormScreen):
         if ok:
             self.app.pop_screen()
 
+
 class SendScreen(BaseFormScreen):
     def create_form(self) -> Vertical:
         return Vertical(
@@ -666,6 +698,7 @@ class SendScreen(BaseFormScreen):
         if ok:
             self.app.pop_screen()
 
+
 class ReceiveScreen(BaseFormScreen):
     def create_form(self) -> Vertical:
         return Vertical(
@@ -684,6 +717,7 @@ class ReceiveScreen(BaseFormScreen):
         if ok:
             self.app.pop_screen()
 
+
 # ----------------------------
 # Main screen
 # ----------------------------
@@ -694,19 +728,19 @@ class MainScreen(Screen[None]):
             # Простой текстовый заголовок
             Label("MyCryptoPony", id="title"),
             Label("Cryptographic Toolkit", id="subtitle"),
-            
             # Кнопки меню - компактный вертикальный ряд
             Button("📁 Encrypt", variant="primary", id="btn_encrypt", classes="menu_button"),
             Button("🔓 Decrypt", variant="primary", id="btn_decrypt", classes="menu_button"),
             Button("✍️ Sign", variant="primary", id="btn_sign", classes="menu_button"),
             Button("✅ Verify", variant="primary", id="btn_verify", classes="menu_button"),
             Button("🔎 Hash Gen", variant="warning", id="btn_hash_gen", classes="menu_button"),
-            Button("🔍 Hash Verify", variant="warning", id="btn_hash_verify", classes="menu_button"),
+            Button(
+                "🔍 Hash Verify", variant="warning", id="btn_hash_verify", classes="menu_button"
+            ),
             Button("🪄 Clean", variant="primary", id="btn_clean", classes="menu_button"),
             Button("📤 Send", variant="success", id="btn_send", classes="menu_button"),
             Button("📥 Receive", variant="success", id="btn_receive", classes="menu_button"),
             Button("❌ Exit", variant="error", id="btn_exit", classes="menu_button exit_button"),
-            
             id="main_container",
         )
         yield Footer()
@@ -750,6 +784,7 @@ class MainScreen(Screen[None]):
     @on(Button.Pressed, "#btn_exit")
     def action_exit(self) -> None:
         self.app.exit()
+
 
 # ----------------------------
 # Application
@@ -825,8 +860,10 @@ class MyCryptoPonyApp(App[None]):
     def on_mount(self) -> None:
         self.push_screen("main")
 
+
 def main() -> None:
     MyCryptoPonyApp().run()
+
 
 if __name__ == "__main__":
     main()
