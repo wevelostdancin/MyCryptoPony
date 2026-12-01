@@ -208,3 +208,40 @@ def test_receive_report_never_stores_code_row() -> None:
 
     assert code not in payload
     assert "code" not in json.loads(payload)[0]
+
+
+def test_seal_report_roundtrip_fills_paths_and_digest() -> None:
+    """Seal reports use their own labels; the CBOM record must still be complete."""
+    digest = "a" * 64
+    report = (
+        "Sealed: /tmp/doc.ponyseal.age\n"
+        "  tool          age + minisign\n"
+        "  payload       /tmp/doc.txt - 12 bytes\n"
+        "  bundle        /tmp/doc.ponyseal.age\n"
+        f"  sha256        {digest}\n"
+        "  signature     minisign detached signature included\n"
+        "  shelf life    5 years"
+    )
+    record = record_from_report("Seal", report)
+    assert record.input_path == "/tmp/doc.txt"
+    assert record.output_path == "/tmp/doc.ponyseal.age"
+    assert record.digest == digest
+    assert record.tool == "age + minisign"
+
+
+def test_unseal_report_maps_bundle_to_input_and_payload_to_output() -> None:
+    digest = "b" * 64
+    report = (
+        "Unsealed: /tmp/out.txt\n"
+        "  tool          age + minisign\n"
+        "  bundle        /tmp/doc.ponyseal.age\n"
+        "  payload       /tmp/out.txt\n"
+        f"  sha256        {digest}\n"
+        "  public key    /tmp/pub.key\n"
+        "  signature     valid\n"
+        "  checks        signature + SHA-256 verified before writing"
+    )
+    record = record_from_report("Unseal", report)
+    assert record.input_path == "/tmp/doc.ponyseal.age"
+    assert record.output_path == "/tmp/out.txt"
+    assert record.digest == digest

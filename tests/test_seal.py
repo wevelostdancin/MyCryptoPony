@@ -26,6 +26,9 @@ from mycryptopony.seal import (
     unseal_file,
     verify_payload,
 )
+from mycryptopony.seal import (
+    _report as seal_report,
+)
 
 
 def _manifest_for(payload: Path) -> dict[str, object]:
@@ -699,3 +702,43 @@ def test_unseal_reports_write_permission_error(tmp_path: Path) -> None:
     assert ok is False
     assert message == "Could not write output: [Errno 13] denied"
     assert not output.exists()
+
+
+def test_manifest_is_size_limited(tmp_path: Path) -> None:
+    """A crafted bundle must not be able to make unseal read an unbounded manifest."""
+    archive_path = tmp_path / "big.tar"
+    blob = b"{" + b" " * (1024 * 1024 + 8) + b"}"
+    with tarfile.open(archive_path, "w") as archive:
+        info = tarfile.TarInfo(MANIFEST_NAME)
+        info.size = len(blob)
+        archive.addfile(info, io.BytesIO(blob))
+        payload = b"hello"
+        p = tarfile.TarInfo("payload/doc.txt")
+        p.size = len(payload)
+        archive.addfile(p, io.BytesIO(payload))
+
+    ok, message = extract_bundle(archive_path, tmp_path / "out")
+
+    assert ok is False
+    assert "too large" in message
+
+
+def test_extract_bundle_rejects_bidi_filename(tmp_path: Path) -> None:
+    """Unicode format characters (bidi overrides) must not disguise the payload name."""
+    payload = tmp_path / "doc.txt"
+    payload.write_bytes(b"hello")
+    manifest = _manifest_for(payload)
+    manifest["filename"] = "\u202edoc.txt"
+    archive_path = tmp_path / "bidi.tar"
+    _make_tar(archive_path, payload, manifest)
+
+    ok, message = extract_bundle(archive_path, tmp_path / "out")
+
+    assert ok is False
+    assert "Unsafe manifest filename" in message
+
+
+def test_seal_report_values_are_single_line() -> None:
+    """A payload name with a newline must not forge extra report rows."""
+    report = seal_report("Sealed: x", [("payload", "a\n  sha256  deadbeef")])
+    assert len(report.splitlines()) == 2

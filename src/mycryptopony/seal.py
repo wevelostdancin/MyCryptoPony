@@ -23,6 +23,7 @@ from mycryptopony.commands import (
     age_encrypt_file,
     minisign_sign_file,
     minisign_verify_file,
+    sanitize_control,
 )
 
 SEAL_SUFFIX = ".ponyseal.age"
@@ -32,10 +33,16 @@ _CHUNK_SIZE = 64 * 1024
 _HEX64_RE = re.compile(r"[0-9a-fA-F]{64}\Z")
 _FILE_MODE = 0o600
 _DIR_MODE = 0o700
+_MAX_MANIFEST_BYTES = 1024 * 1024
 
 
 def _report(headline: str, rows: list[tuple[str, str]]) -> str:
-    return "\n".join([headline, *(f"  {key:<13} {value}" for key, value in rows)])
+    def one_line(text: str) -> str:
+        return sanitize_control(text).replace("\n", "\\n")
+
+    return "\n".join(
+        [one_line(headline), *(f"  {key:<13} {one_line(value)}" for key, value in rows)]
+    )
 
 
 def _hash_and_size(path: Path) -> tuple[str, int]:
@@ -75,9 +82,9 @@ def _valid_filename(value: object) -> bool:
     """A manifest filename must be a single, plain, printable path component."""
     if not isinstance(value, str) or not value or len(value) > 255:
         return False
-    if "/" in value or "\\" in value or value in (".", ".."):
+    if "/" in value or "\\" in value or value in (".", "..") or value.strip() != value:
         return False
-    return not any(unicodedata.category(char) == "Cc" for char in value)
+    return not any(unicodedata.category(char) in ("Cc", "Cf") for char in value)
 
 
 def _validate_manifest(value: object) -> tuple[dict[str, object] | None, str]:
@@ -139,7 +146,10 @@ def _extract_bundle(archive_path: Path, dest: Path) -> tuple[bool, str, dict[str
             raw = archive.extractfile(manifest_member)
             if raw is None:
                 return False, "Could not read bundle manifest", None
-            manifest, error = _validate_manifest(json.loads(raw.read().decode("utf-8")))
+            blob = raw.read(_MAX_MANIFEST_BYTES + 1)
+            if len(blob) > _MAX_MANIFEST_BYTES:
+                return False, "Bundle manifest is too large", None
+            manifest, error = _validate_manifest(json.loads(blob.decode("utf-8")))
             if manifest is None:
                 return False, error, None
 

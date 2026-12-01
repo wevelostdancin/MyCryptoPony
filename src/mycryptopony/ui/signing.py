@@ -62,9 +62,7 @@ class SignScreen(BaseFormScreen):
         if file_value == "":
             self.show_result(False, "Choose a file to sign.")
             return
-        if passphrase == "":
-            self.show_result(False, "Enter the secret key passphrase.")
-            return
+        # An empty passphrase is valid: minisign keys may be created with -W.
 
         ok, msg = await asyncio.to_thread(
             minisign_sign_file,

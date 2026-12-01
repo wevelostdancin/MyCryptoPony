@@ -390,13 +390,15 @@ class TestSigningScreens:
             _submit(screen)
         assert cmd.call_args.kwargs["passphrase"] == "  s e c  "
 
-    def test_sign_requires_passphrase(self) -> None:
+    def test_sign_allows_passwordless_key(self) -> None:
+        """A minisign key created with -W signs without a passphrase."""
         screen = _screen(SignScreen, **{"input-path": "doc.txt"})
-        with patch("mycryptopony.ui.signing.minisign_sign_file") as cmd:
+        with patch(
+            "mycryptopony.ui.signing.minisign_sign_file", return_value=(True, "signed")
+        ) as cmd:
             _submit(screen)
-        assert screen.results[0][0] is False
-        assert "passphrase" in screen.results[0][1]
-        cmd.assert_not_called()
+        assert screen.results == [(True, "signed")]
+        assert cmd.call_args.kwargs["passphrase"] == ""
 
     def test_verify_uses_configured_key(self) -> None:
         screen = _screen(VerifyScreen, **{"input-path": "doc.txt", "signature-path": "doc.minisig"})

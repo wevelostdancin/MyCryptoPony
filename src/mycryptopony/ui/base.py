@@ -171,8 +171,9 @@ class BaseFormScreen(Screen[None]):
     def on_mount(self) -> None:
         """Focus the designated field, or the first input as a fallback."""
         if self.initial_focus_id:
+            selector = "#" + self.initial_focus_id.lstrip("#")
             try:
-                self.query_one(f"#{self.initial_focus_id}").focus()
+                self.query_one(selector).focus()
                 return
             except NoMatches:
                 pass

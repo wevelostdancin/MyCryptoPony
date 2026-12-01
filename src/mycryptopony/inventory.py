@@ -57,6 +57,11 @@ _ROW_KEYS = (
     "input",
     "output",
     "digest",
+    "sha256",
+    "payload",
+    "bundle",
+    "shelf life",
+    "checks",
     "method",
     "item",
     "code",
@@ -92,10 +97,16 @@ def _rows(report: str) -> dict[str, str]:
                 if key not in _IGNORED_ROW_KEYS:
                     rows[key] = _clean(line[len(prefix) :])
                 break
-        else:
-            if rows:
-                break
     return rows
+
+
+def _first_value(rows: dict[str, str], *keys: str) -> str:
+    """Return the first present row value; lets Seal reports fill the same fields."""
+    for key in keys:
+        value = rows.get(key, "")
+        if value:
+            return value
+    return ""
 
 
 def _safe_key_id(rows: dict[str, str]) -> str:
@@ -131,18 +142,24 @@ def record_from_report(operation: str, report: str, ok: bool = True) -> Inventor
     """Derive an inventory record from a structured operation report."""
     rows = _rows(report)
     lines = report.splitlines()
+    if operation.lower().startswith("unseal"):
+        input_row = _first_value(rows, "bundle", "input")
+        output_row = _first_value(rows, "payload", "output")
+    else:
+        input_row = _first_value(rows, "input", "payload")
+        output_row = _first_value(rows, "output", "bundle")
     return _sanitize_record(
         InventoryRecord(
             operation=operation,
             tool=rows.get("tool", ""),
-            input_path=rows.get("input", "").split(" - ")[0],
-            output_path=rows.get("output", "").split(" - ")[0],
-            algorithm=rows.get("Algorithm", rows.get("method", "")),
+            input_path=input_row.split(" - ")[0],
+            output_path=output_row.split(" - ")[0],
+            algorithm=_first_value(rows, "Algorithm", "method"),
             key_id=_safe_key_id(rows),
             headline=lines[0] if lines else "",
             timestamp=datetime.now(timezone.utc).isoformat(timespec="seconds"),
             status="ok" if ok else "failed",
-            digest=rows.get("digest", ""),
+            digest=_first_value(rows, "digest", "sha256"),
         )
     )
 

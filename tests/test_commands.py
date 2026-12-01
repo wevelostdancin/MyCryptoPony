@@ -1249,3 +1249,23 @@ class TestSigOutputAndCrocCode:
         assert ok is True
         assert "puma-moral-builder" in msg
         assert "\x1b" not in msg
+
+    @patch("mycryptopony.commands.pexpect.spawn")
+    def test_eof_before_prompt_reports_tool_error(
+        self, mock_spawn: MagicMock, tmp_path: Path
+    ) -> None:
+        """A failure before the prompt must show the tool's own message."""
+        source = tmp_path / "file.txt"
+        source.write_text("hello")
+        child = MagicMock()
+        child.exitstatus = 1
+        child.signalstatus = None
+        child.before = b"minisign: error: cannot decrypt secret key\n"
+        child.expect.side_effect = [1]
+        mock_spawn.return_value = child
+
+        ok, msg = age_encrypt_file(source, passphrase="pw-9f3a1")
+
+        assert ok is False
+        assert "exited before prompting" in msg
+        assert "cannot decrypt secret key" in msg

@@ -250,6 +250,9 @@ def _run_interactive(
                     and _nonempty_file(eof_success_file)
                 ):
                     return True, success
+                detail = _child_output(child, responses)
+                if detail:
+                    return False, f"{tool} exited before prompting: {detail}"
                 return False, (
                     f"{tool} did not ask for a passphrase (possibly a key without a password)"
                 )
@@ -268,6 +271,9 @@ def _run_interactive(
             return False, f"{tool} reported success but created no output"
         return _child_result(tool, child, success, responses)
     except pexpect.EOF:
+        detail = _child_output(child, responses) if child is not None else ""
+        if detail:
+            return False, f"{tool} exited before prompting: {detail}"
         return False, f"{tool} did not ask for a passphrase (possibly a key without a password)"
     except pexpect.TIMEOUT:
         return False, f"{tool} operation timed out after {effective}s"
