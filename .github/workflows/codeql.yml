@@ -8,8 +8,8 @@ on:
   schedule:
     - cron: '27 4 * * 1'
 
-# Code scanning на приватных репозиториях требует GitHub Code Security / GHAS.
-# На Free/Pro доступен только для публичных репозиториев — см. README проекта.
+# Репозиторий публичный: CodeQL доступен без GitHub Code Security / GHAS.
+# На приватном репозитории потребовался бы GitHub Code Security.
 permissions:
   contents: read
 

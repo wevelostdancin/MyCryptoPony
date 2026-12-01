@@ -9,6 +9,8 @@ A friendly terminal UI (TUI) that wraps five cryptography and privacy CLI tools 
 ![Python](https://img.shields.io/badge/python-3.10+-blue)
 ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey)
 ![License](https://img.shields.io/badge/license-MIT-green)
+[![CI](https://github.com/wevelostdancin/MyCryptoPony/actions/workflows/ci.yml/badge.svg)](https://github.com/wevelostdancin/MyCryptoPony/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/wevelostdancin/MyCryptoPony/actions/workflows/codeql.yml/badge.svg)](https://github.com/wevelostdancin/MyCryptoPony/actions/workflows/codeql.yml)
 
 ## Features
 
@@ -74,7 +76,7 @@ Git hooks are configured via `core.hooksPath = .githooks` (`pre-commit`: fast, `
 
     git config core.hooksPath .githooks
 
-CI runs `make check` on every push and PR; Dependabot updates uv and Actions weekly. CodeQL is configured in `.github/workflows/codeql.yml` (on private repos it requires GitHub Code Security).
+CI runs `make check` on every push and PR; Dependabot updates uv and Actions weekly. CodeQL is configured in `.github/workflows/codeql.yml` and works on this public repository without GitHub Code Security. For a required status check, mark the `check` job as required for `main` in repository settings.
 
 ## Project structure
 
