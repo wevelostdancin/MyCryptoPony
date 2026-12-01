@@ -1,6 +1,6 @@
 # Contributing to MyCryptoPony
 
-Thanks for taking the time. This is a personal macOS tool, so contributions are welcome when they make the existing nine actions safer, clearer or easier to maintain.
+Thanks for taking the time. This is a personal macOS tool, so contributions are welcome when they make the existing eleven actions (nine tool wrappers plus Seal and Unseal) safer, clearer or easier to maintain.
 
 ## Before you start
 

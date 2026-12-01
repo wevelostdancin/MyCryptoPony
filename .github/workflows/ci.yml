@@ -15,6 +15,10 @@ jobs:
   check:
     # Это имя сделать required status check для main (strict).
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.10', '3.13']
     timeout-minutes: 15
     env:
       UV_FROZEN: "1"   # uv run внутри check.sh не должен переписать uv.lock
@@ -26,6 +30,7 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
+          python-version: ${{ matrix.python-version }}
       - run: uv lock --check
       - run: uv sync --frozen
       - run: ./scripts/check.sh
