@@ -66,6 +66,27 @@ def test_digit_bindings_call_open_action(monkeypatch: pytest.MonkeyPatch) -> Non
     assert calls == list(range(1, 10))
 
 
+def test_action_buttons_call_open_action(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mouse clicks on the nine menu buttons dispatch like the digit bindings."""
+    calls: list[int] = []
+
+    def record(self: MainScreen, index: int) -> None:
+        calls.append(index)
+
+    monkeypatch.setattr(MainScreen, "open_action", record)
+
+    async def scenario() -> None:
+        app = MyCryptoPonyApp()
+        async with app.run_test(size=(120, 50)) as pilot:
+            await pilot.pause()
+            for index in range(1, 10):
+                await pilot.click(f"#action_{index}")
+                await pilot.pause()
+
+    asyncio.run(scenario())
+    assert calls == list(range(1, 10))
+
+
 def test_doctor_opens_and_closes() -> None:
     async def scenario() -> None:
         app = MyCryptoPonyApp()

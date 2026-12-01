@@ -110,6 +110,13 @@ class MainScreen(Screen[None]):
     def _on_action_closed(self, _result: object) -> None:
         self._refresh_last_result()
 
+    @on(Button.Pressed, ".action-button")
+    def _action_pressed(self, event: Button.Pressed) -> None:
+        """Mouse clicks dispatch to the same action as the digit bindings."""
+        index = (event.button.id or "").removeprefix("action_")
+        if index.isdigit():
+            self.open_action(int(index))
+
     @on(events.ScreenResume)
     def _resumed(self) -> None:
         self._refresh_last_result()
