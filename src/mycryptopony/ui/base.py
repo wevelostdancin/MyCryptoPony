@@ -9,10 +9,13 @@ from typing import Protocol, cast
 from textual import on
 from textual.app import ComposeResult
 from textual.containers import Container, Horizontal, ScrollableContainer
+from textual.content import Content
+from textual.css.query import NoMatches
 from textual.screen import ModalScreen, Screen
 from textual.widget import Widget
 from textual.widgets import Button, DirectoryTree, Footer, Header, Input, Label, Static
 
+from mycryptopony.commands import sanitize_control
 from mycryptopony.config import Config
 from mycryptopony.inventory import append_record, record_from_report
 
@@ -56,14 +59,17 @@ class ResultPanel(Static):
     message: str = ""
     ok: bool = True
 
+    def __init__(self, *, id: str | None = None, classes: str | None = None) -> None:
+        super().__init__("", markup=False, id=id, classes=classes)
+
     def on_mount(self) -> None:
         self.set_result(self.ok, self.message)
 
     def set_result(self, ok: bool, message: str) -> None:
-        """Store and display the latest outcome."""
+        """Store and display the latest outcome as literal text."""
         self.ok = ok
-        self.message = message
-        self.update(message or "No result yet")
+        self.message = sanitize_control(message)
+        self.update(Content.from_text(self.message or "No result yet", markup=False))
         self.set_class(ok, "ok")
         self.set_class(not ok, "error")
 
@@ -87,7 +93,7 @@ class ProgressPanel(Static):
     FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
     def __init__(self) -> None:
-        super().__init__("", id="progress", classes="hidden")
+        super().__init__("", markup=False, id="progress", classes="hidden")
         self.message: str = ""
         self.active: bool = False
         self._label: str = ""
@@ -116,7 +122,7 @@ class ProgressPanel(Static):
         spinner = self.FRAMES[self._frame % len(self.FRAMES)]
         elapsed = time.monotonic() - self._started
         self.message = f"{spinner}  {self._label}  -  {elapsed:.1f}s"
-        self.update(self.message)
+        self.update(Content.from_text(sanitize_control(self.message), markup=False))
 
     def stop(self) -> None:
         """Hide the status and cancel its timer."""
@@ -126,7 +132,7 @@ class ProgressPanel(Static):
             self._timer = None
         self.add_class("hidden")
         self.message = ""
-        self.update("")
+        self.update(Content.from_text("", markup=False))
 
 
 class BaseFormScreen(Screen[None]):
@@ -134,6 +140,7 @@ class BaseFormScreen(Screen[None]):
 
     title: str = ""
     subtitle: str = ""
+    initial_focus_id: str = ""
     _busy: bool = False
 
     BINDINGS = [
@@ -161,6 +168,18 @@ class BaseFormScreen(Screen[None]):
         )
         yield Footer()
 
+    def on_mount(self) -> None:
+        """Focus the designated field, or the first input as a fallback."""
+        if self.initial_focus_id:
+            try:
+                self.query_one(f"#{self.initial_focus_id}").focus()
+                return
+            except NoMatches:
+                pass
+        for field in self.query(Input):
+            field.focus()
+            break
+
     def create_form(self) -> Widget:
         """Build the operation-specific fields."""
         return Label("Nothing to configure.")
@@ -169,39 +188,70 @@ class BaseFormScreen(Screen[None]):
         """Validate input, run the command and call :meth:`show_result`."""
 
     def show_result(self, ok: bool, message: str) -> None:
-        """Keep the outcome on screen, on the main screen and in a notification."""
-        self.query_one("#progress", ProgressPanel).stop()
-        self.query_one("#result", ResultPanel).set_result(ok, message)
-        cast(CockpitApp, self.app).last_result = message
-        self.notify(
-            message,
-            title="Done" if ok else "Failed",
-            severity="information" if ok else "error",
-        )
-        if ok:
-            try:
-                append_record(record_from_report(type(self).title or "Operation", message))
-            except OSError:
-                pass  # the inventory is a convenience index, never a blocker
+        """Keep a sanitized outcome on screen, in the app and in the inventory.
+
+        A screen popped during a long operation must not turn its own result into a crash.
+        """
+        text = sanitize_control(message)
+        try:
+            self.query_one("#progress", ProgressPanel).stop()
+            self.query_one("#result", ResultPanel).set_result(ok, text)
+            self.notify(
+                text,
+                title="Done" if ok else "Failed",
+                severity="information" if ok else "error",
+                markup=False,
+            )
+        except Exception:
+            pass  # NoMatches (popped screen) or a dead notifier must not break a result
+        cast(CockpitApp, self.app).last_result = text
+        try:
+            record = record_from_report(type(self).title or "Operation", text, ok=ok)
+            append_record(record)
+        except Exception:
+            pass  # the inventory is a convenience index, never a blocker
 
     async def _run_submit(self) -> None:
-        """Run an operation once, showing live progress until it finishes."""
+        """Run an operation once, with one busy lock and no leftover secrets."""
         if self._busy:
             return
         self._busy = True
-        submit = self.query_one("#submit", Button)
-        submit.disabled = True
-        progress = self.query_one("#progress", ProgressPanel)
-        progress.start(f"Running {type(self).title or 'operation'}")
+        widgets: tuple[Button, Button, ProgressPanel] | None = None
         try:
-            await self.on_submit()
+            widgets = (
+                self.query_one("#submit", Button),
+                self.query_one("#back", Button),
+                self.query_one("#progress", ProgressPanel),
+            )
+            submit, back, progress = widgets
+            submit.disabled = True
+            back.disabled = True
+            progress.start(f"Running {type(self).title or 'operation'}")
+            try:
+                await self.on_submit()
+            except Exception as exc:
+                self.show_result(False, "Operation failed: " + sanitize_control(str(exc)))
+            finally:
+                try:
+                    for field in self.query(Input):
+                        if field.password:
+                            field.value = ""
+                except NoMatches:
+                    pass
         finally:
-            progress.stop()
-            submit.disabled = False
+            if widgets is not None:
+                submit, back, progress = widgets
+                submit.disabled = False
+                back.disabled = False
+                progress.stop()
             self._busy = False
 
     @on(Button.Pressed, "#submit")
     async def _submit_pressed(self) -> None:
+        await self._run_submit()
+
+    @on(Input.Submitted)
+    async def _input_submitted(self) -> None:
         await self._run_submit()
 
     async def action_submit(self) -> None:
@@ -212,6 +262,14 @@ class BaseFormScreen(Screen[None]):
         self.action_back()
 
     def action_back(self) -> None:
+        if self._busy:
+            self.notify(
+                "An operation is running; wait for it to finish",
+                title="Busy",
+                severity="warning",
+                markup=False,
+            )
+            return
         self.app.pop_screen()
 
 
