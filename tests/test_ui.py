@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from textual.widget import Widget
-from textual.widgets import Static
+from textual.widgets import Input, Static
 
 from mycryptopony.app import MyCryptoPonyApp
 from mycryptopony.commands import TOOLS, ToolStatus
@@ -15,8 +15,15 @@ from mycryptopony.config import Config
 from mycryptopony.ui.base import BaseFormScreen, ProgressPanel, ResultPanel
 from mycryptopony.ui.doctor_screen import DoctorScreen
 from mycryptopony.ui.main_screen import ACTIONS, MainScreen
+from mycryptopony.ui.seal import SealScreen, UnsealScreen
 
 REPORT = "age: ready\nmat2: missing - brew install mat2\n"
+
+
+@pytest.fixture(autouse=True)
+def no_inventory_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep test runs from touching the real inventory index."""
+    monkeypatch.setattr("mycryptopony.ui.base.append_record", lambda record: None)
 
 
 @pytest.fixture(autouse=True)
@@ -40,7 +47,7 @@ def test_app_mounts_main_screen() -> None:
             assert isinstance(app.screen, MainScreen)
             assert app.screen.query_one("#tool_status", Static).content
             assert app.screen.query_one("#last_result", Static).content
-            assert len(app.screen.query(".action-button")) == len(ACTIONS) == 9
+            assert len(app.screen.query(".action-button")) == len(ACTIONS) == 11
 
     asyncio.run(scenario())
 
@@ -99,6 +106,49 @@ def test_doctor_opens_and_closes() -> None:
             await pilot.press("escape")
             await pilot.pause()
             assert isinstance(app.screen, MainScreen)
+
+    asyncio.run(scenario())
+
+
+def test_seal_and_unseal_shortcuts_open_screens() -> None:
+    """s and u open the atomic bundle workflow screens."""
+
+    async def scenario() -> None:
+        app = MyCryptoPonyApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await pilot.press("s")
+            await pilot.pause()
+            assert isinstance(app.screen, SealScreen)
+            await pilot.press("escape")
+            await pilot.pause()
+            await pilot.press("u")
+            await pilot.pause()
+            assert isinstance(app.screen, UnsealScreen)
+            await pilot.press("escape")
+            await pilot.pause()
+            assert isinstance(app.screen, MainScreen)
+
+    asyncio.run(scenario())
+
+
+def test_encrypt_warns_about_harvest_now_decrypt_later() -> None:
+    """A long shelf life produces a visible, honest PQ warning."""
+
+    async def scenario() -> None:
+        app = MyCryptoPonyApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await pilot.press("1")
+            await pilot.pause()
+            field = app.screen.query_one("#shelf-life", Input)
+            field.value = "10"
+            await pilot.pause()
+            warning = str(app.screen.query_one("#hndl-warning", Static).content)
+            assert "not post-quantum safe" in warning
+            field.value = "1"
+            await pilot.pause()
+            assert not str(app.screen.query_one("#hndl-warning", Static).content).strip()
 
     asyncio.run(scenario())
 

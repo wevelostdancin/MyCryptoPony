@@ -49,6 +49,13 @@ from mycryptopony.ui.privacy import CleanScreen  # noqa: E402
 from mycryptopony.ui.signing import SignScreen, VerifyScreen  # noqa: E402
 from mycryptopony.ui.transfer import ReceiveScreen, SendScreen  # noqa: E402
 
+
+@pytest.fixture(autouse=True)
+def no_inventory_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep test runs from touching the real inventory index."""
+    monkeypatch.setattr("mycryptopony.ui.base.append_record", lambda record: None)
+
+
 ALL_SCREENS = (
     EncryptScreen,
     DecryptScreen,

@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+from textual import on
 from textual.containers import Vertical
 from textual.widget import Widget
-from textual.widgets import Input, Label
+from textual.widgets import Input, Label, Static
 
 from mycryptopony.commands import age_decrypt_file, age_encrypt_file
-from mycryptopony.ui.base import BaseFormScreen, PathInput
+from mycryptopony.ui.base import BaseFormScreen, PathInput, screen_config
 
 
 def _field(label: str, widget: Widget) -> Vertical:
@@ -48,10 +49,40 @@ class EncryptScreen(BaseFormScreen):
                 label="Output file (optional)",
                 placeholder="Leave empty for <input>.age",
             ),
+            _field(
+                "Data shelf life (years)",
+                Input(id="shelf-life", placeholder="5"),
+            ),
+            Static("", id="hndl-warning", classes="warning-hint"),
         )
 
     def on_mount(self) -> None:
+        config = screen_config(self)
         self.query_one("#input-path").focus()
+        self.query_one("#shelf-life", Input).value = str(config.pq_warning_years)
+        self._update_warning()
+
+    @on(Input.Changed, "#shelf-life")
+    def _shelf_life_changed(self) -> None:
+        self._update_warning()
+
+    def _update_warning(self) -> None:
+        """Warn honestly when the data outlives X25519's useful lifetime."""
+        try:
+            years = int(self.query_one("#shelf-life", Input).value.strip())
+        except ValueError:
+            years = 0
+        config = screen_config(self)
+        warning = self.query_one("#hndl-warning", Static)
+        if not hasattr(warning, "update"):
+            return  # standalone screen harness without real widgets
+        if years >= config.pq_warning_years:
+            warning.update(
+                "HNDL: X25519 and passphrase-based age are not post-quantum safe. "
+                "For multi-year secrecy use a hybrid/PQ recipient when available."
+            )
+        else:
+            warning.update("")
 
     async def on_submit(self) -> None:
         input_path = str(self.query_one("#input-path", Input).value).strip()

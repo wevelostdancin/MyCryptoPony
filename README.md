@@ -24,9 +24,11 @@ This is a personal tool for macOS. It does not implement cryptography itself —
 
 ## Features
 
-- Nine actions behind a single menu: Encrypt, Decrypt, Sign, Verify, Hash Gen, Hash Verify, Clean, Send, Receive.
+- Eleven actions behind a single menu: the nine tool wrappers plus Seal and Unseal (atomic sign + hash + bundle + encrypt).
 - Always-visible tool status and a `doctor` report that tells you exactly what to install.
-- Keyboard-first: digits `1`–`9` open actions, `d` opens doctor, `q` quits, `Esc` goes back.
+- Keyboard-first: digits `1`–`9` open actions, `s`/`u` open Seal/Unseal, `d` opens doctor, `q` quits, `Esc` goes back.
+- HNDL hygiene: Encrypt and Seal warn when the requested shelf life outlives classic X25519.
+- Local inventory with `mycryptopony --inventory --json` for agents and external verifiers.
 - Labelled forms with a live progress indicator (spinner and elapsed time) and a persistent, human-readable report after each operation — paths, sizes, digests, croc codes and durations where applicable.
 - Passphrases never appear in process arguments.
 - Safe defaults: received files are not silently overwritten, and cleaning never touches the original.

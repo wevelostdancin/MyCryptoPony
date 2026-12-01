@@ -1,12 +1,13 @@
-"""Home screen: nine actions, preview, tool status and last result."""
+"""Home screen: eleven actions (nine tools plus Seal/Unseal), status and result."""
 
 from __future__ import annotations
 
 from importlib import import_module
-from typing import cast
+from typing import ClassVar, cast
 
 from textual import events, on
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.screen import Screen
 from textual.widgets import Button, Footer, Header, Static
@@ -23,6 +24,8 @@ ACTIONS: tuple[tuple[str, str], ...] = (
     ("Clean", "mat2: create a metadata-free copy"),
     ("Send", "croc: send a file or folder"),
     ("Receive", "croc: receive a file with a code"),
+    ("Seal", "s: hash, sign, bundle and encrypt in one operation"),
+    ("Unseal", "u: verify signature and hash, then restore a bundle"),
 )
 
 _SCREEN_SPECS: dict[int, tuple[str, str]] = {
@@ -35,16 +38,22 @@ _SCREEN_SPECS: dict[int, tuple[str, str]] = {
     7: ("mycryptopony.ui.privacy", "CleanScreen"),
     8: ("mycryptopony.ui.transfer", "SendScreen"),
     9: ("mycryptopony.ui.transfer", "ReceiveScreen"),
+    10: ("mycryptopony.ui.seal", "SealScreen"),
+    11: ("mycryptopony.ui.seal", "UnsealScreen"),
 }
 
 
 class MainScreen(Screen[None]):
     """Keyboard-first launch pad; form modules are imported only on demand."""
 
-    BINDINGS = [
-        (str(index), f"open_action({index})", name)
-        for index, (name, _description) in enumerate(ACTIONS, start=1)
-    ]
+    BINDINGS: ClassVar[list[Binding | tuple[str, str] | tuple[str, str, str]]] = cast(
+        "list[Binding | tuple[str, str] | tuple[str, str, str]]",
+        [
+            (str(index), f"open_action({index})", name)
+            for index, (name, _description) in enumerate(ACTIONS[:9], start=1)
+        ]
+        + [("s", "open_action(10)", "Seal"), ("u", "open_action(11)", "Unseal")],
+    )
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -55,8 +64,9 @@ class MainScreen(Screen[None]):
                 with ScrollableContainer(id="action_list"):
                     for index, (name, description) in enumerate(ACTIONS, start=1):
                         with Horizontal(classes="action-row"):
+                            key = {10: "s", 11: "u"}.get(index, str(index))
                             yield Button(
-                                f"{index}. {name}",
+                                f"{key}. {name}",
                                 id=f"action_{index}",
                                 classes="action-button",
                             )

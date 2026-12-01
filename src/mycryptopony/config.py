@@ -17,6 +17,7 @@ class Config:
     timeout_sec: int = 300
     start_dir: str = "~"
     croc_overwrite: bool = False
+    pq_warning_years: int = 5
     recent_paths: list[str] = field(default_factory=list)
 
 
@@ -49,6 +50,10 @@ def load_config() -> Config:
     overwrite = data.get("croc_overwrite")
     if isinstance(overwrite, bool):
         cfg.croc_overwrite = overwrite
+
+    warning_years = data.get("pq_warning_years")
+    if isinstance(warning_years, int) and not isinstance(warning_years, bool):
+        cfg.pq_warning_years = warning_years
 
     recent = data.get("recent_paths")
     if isinstance(recent, list):

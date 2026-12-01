@@ -14,6 +14,7 @@ from textual.widget import Widget
 from textual.widgets import Button, DirectoryTree, Footer, Header, Input, Label, Static
 
 from mycryptopony.config import Config
+from mycryptopony.inventory import append_record, record_from_report
 
 
 class CockpitApp(Protocol):
@@ -21,6 +22,14 @@ class CockpitApp(Protocol):
 
     config: Config
     last_result: str
+
+
+def screen_config(screen: Screen[None]) -> Config:
+    """Return the app config, or defaults when a screen is tested standalone."""
+    try:
+        return getattr(screen.app, "config", Config())
+    except AttributeError:
+        return Config()
 
 
 class ResultPanel(Static):
@@ -169,6 +178,11 @@ class BaseFormScreen(Screen[None]):
             title="Done" if ok else "Failed",
             severity="information" if ok else "error",
         )
+        if ok:
+            try:
+                append_record(record_from_report(type(self).title or "Operation", message))
+            except OSError:
+                pass  # the inventory is a convenience index, never a blocker
 
     async def _run_submit(self) -> None:
         """Run an operation once, showing live progress until it finishes."""

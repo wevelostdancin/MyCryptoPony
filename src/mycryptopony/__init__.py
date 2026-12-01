@@ -20,11 +20,22 @@ def main() -> None:
         action="store_true",
         help="report which external tools are available and exit",
     )
+    parser.add_argument(
+        "--inventory",
+        action="store_true",
+        help="print the local cryptographic inventory as JSON and exit",
+    )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     args = parser.parse_args()
 
     if args.doctor:
         print(doctor_report())
+        return
+
+    if args.inventory:
+        from .inventory import load_records, records_as_json
+
+        print(records_as_json(load_records()))
         return
 
     from .app import MyCryptoPonyApp
