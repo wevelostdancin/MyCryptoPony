@@ -1,25 +1,23 @@
-"""
-Unit tests for MyCryptoPony command wrappers.
-Run with:
-pip install pytest
-pytest
+"""Unit tests for MyCryptoPony command wrappers.
 
-No external tools (age, minisign, etc.) are required — all subprocess
-and pexpect calls are mocked.
+No external tools (age, minisign, etc.) are required: subprocess and
+pexpect calls are mocked.
 """
 
-import sys
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-# Ensure the project root is on sys.path so we can import mycryptopony
-sys.path.insert(0, str(Path(__file__).parent.parent))
+import pexpect
+import pytest
 
-from mycryptopony import (
+from mycryptopony.commands import (
+    TOOLS,
     _extract_hex_digest,
     _get_algorithm_from_extension,
     age_decrypt_file,
     age_encrypt_file,
+    check_tools,
     croc_receive,
     croc_send,
     mat2_clean_file,
@@ -69,10 +67,26 @@ class TestGetAlgorithmFromExtension:
 
 
 # ---------------------------------------------------------------------------
+# check_tools tests
+# ---------------------------------------------------------------------------
+class TestCheckTools:
+    @patch("mycryptopony.commands.shutil.which")
+    def test_reports_paths_and_hints(self, mock_which: MagicMock) -> None:
+        mock_which.side_effect = lambda name: "/usr/bin/age" if name == "age" else None
+
+        statuses = check_tools()
+
+        assert [status.name for status in statuses] == list(TOOLS)
+        assert statuses[0].path == "/usr/bin/age"
+        assert statuses[1].path is None
+        assert all("brew install" in status.hint for status in statuses)
+
+
+# ---------------------------------------------------------------------------
 # run_cmd tests
 # ---------------------------------------------------------------------------
 class TestRunCmd:
-    @patch("mycryptopony.subprocess.run")
+    @patch("mycryptopony.commands.subprocess.run")
     def test_success(self, mock_run: MagicMock) -> None:
         mock_run.return_value = MagicMock(returncode=0, stdout=b"hello\n", stderr=b"")
         code, out, err = run_cmd(["echo", "hello"])
@@ -80,25 +94,42 @@ class TestRunCmd:
         assert out == "hello\n"
         assert err == ""
 
-    @patch("mycryptopony.subprocess.run")
+    @patch("mycryptopony.commands.subprocess.run")
     def test_nonzero_exit(self, mock_run: MagicMock) -> None:
         mock_run.return_value = MagicMock(returncode=1, stdout=b"", stderr=b"error msg\n")
         code, out, err = run_cmd(["false"])
         assert code == 1
         assert "error msg" in err
 
-    @patch("mycryptopony.subprocess.run", side_effect=FileNotFoundError)
+    @patch("mycryptopony.commands.subprocess.run", side_effect=FileNotFoundError)
     def test_command_not_found(self, mock_run: MagicMock) -> None:
         code, out, err = run_cmd(["nonexistent_cmd"])
         assert code == 1
         assert "Command not found" in err
+
+    @patch("mycryptopony.commands.subprocess.run", side_effect=PermissionError(13, "denied"))
+    def test_os_error_is_structured(self, mock_run: MagicMock) -> None:
+        """Regression: generic OSError must not escape run_cmd."""
+        code, out, err = run_cmd(["protected_cmd"])
+        assert code == 1
+        assert out == ""
+        assert "protected_cmd" in err
+        assert "denied" in err
+
+    @patch("mycryptopony.commands.subprocess.run")
+    def test_timeout_uses_given_timeout(self, mock_run: MagicMock) -> None:
+        mock_run.side_effect = subprocess.TimeoutExpired(cmd=["slow"], timeout=7)
+        code, _, err = run_cmd(["slow"], timeout=7)
+        assert code == 1
+        assert "7 seconds" in err
+        assert mock_run.call_args.kwargs["timeout"] == 7
 
 
 # ---------------------------------------------------------------------------
 # age_encrypt_file tests
 # ---------------------------------------------------------------------------
 class TestAgeEncryptFile:
-    @patch("mycryptopony.pexpect.spawn")
+    @patch("mycryptopony.commands.pexpect.spawn")
     def test_passphrase_success(self, mock_spawn: MagicMock) -> None:
         mock_child = MagicMock()
         mock_child.exitstatus = 0
@@ -109,8 +140,9 @@ class TestAgeEncryptFile:
         assert ok is True
         assert "Encrypted" in msg
         assert mock_child.sendline.call_count == 2  # Enter + Confirm
+        mock_child.close.assert_called_once()
 
-    @patch("mycryptopony.run_cmd")
+    @patch("mycryptopony.commands.run_cmd")
     def test_recipient_success(self, mock_run_cmd: MagicMock) -> None:
         mock_run_cmd.return_value = (0, "", "")
         ok, msg = age_encrypt_file(Path("/tmp/test.txt"), recipient="age1abc...")
@@ -122,18 +154,36 @@ class TestAgeEncryptFile:
         assert ok is False
         assert "Neither passphrase nor recipient" in msg
 
-    @patch("mycryptopony.pexpect.spawn", side_effect=FileNotFoundError)
+    @patch(
+        "mycryptopony.commands.pexpect.spawn",
+        side_effect=pexpect.ExceptionPexpect(
+            "The command was not found or was not executable: age"
+        ),
+    )
     def test_age_not_found(self, mock_spawn: MagicMock) -> None:
+        """Regression: pexpect signals a missing binary with ExceptionPexpect."""
         ok, msg = age_encrypt_file(Path("/tmp/test.txt"), passphrase="secret")
         assert ok is False
-        assert "not found" in msg
+        assert "age not found" in msg
+        assert "brew install age" in msg
+
+    @patch("mycryptopony.commands.pexpect.spawn")
+    def test_child_closed_on_interaction_error(self, mock_spawn: MagicMock) -> None:
+        mock_child = MagicMock()
+        mock_child.expect.side_effect = pexpect.ExceptionPexpect("prompt not seen")
+        mock_spawn.return_value = mock_child
+
+        ok, msg = age_encrypt_file(Path("/tmp/test.txt"), passphrase="secret")
+        assert ok is False
+        assert "Interaction error with age" in msg
+        mock_child.close.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
 # age_decrypt_file tests
 # ---------------------------------------------------------------------------
 class TestAgeDecryptFile:
-    @patch("mycryptopony.pexpect.spawn")
+    @patch("mycryptopony.commands.pexpect.spawn")
     def test_passphrase_success(self, mock_spawn: MagicMock) -> None:
         mock_child = MagicMock()
         mock_child.exitstatus = 0
@@ -143,8 +193,9 @@ class TestAgeDecryptFile:
         ok, msg = age_decrypt_file(Path("/tmp/test.txt.age"), passphrase="secret123")
         assert ok is True
         assert "Decrypted" in msg
+        mock_child.close.assert_called_once()
 
-    @patch("mycryptopony.run_cmd")
+    @patch("mycryptopony.commands.run_cmd")
     def test_identity_success(self, mock_run_cmd: MagicMock) -> None:
         mock_run_cmd.return_value = (0, "", "")
         ok, msg = age_decrypt_file(Path("/tmp/test.txt.age"), identity=Path("/tmp/key.txt"))
@@ -156,12 +207,34 @@ class TestAgeDecryptFile:
         assert ok is False
         assert "Passphrase or identity file required" in msg
 
+    @patch(
+        "mycryptopony.commands.pexpect.spawn",
+        side_effect=pexpect.ExceptionPexpect(
+            "The command was not found or was not executable: age"
+        ),
+    )
+    def test_age_not_found(self, mock_spawn: MagicMock) -> None:
+        ok, msg = age_decrypt_file(Path("/tmp/test.txt.age"), passphrase="secret")
+        assert ok is False
+        assert "age not found" in msg
+        assert "brew install age" in msg
+
+    @patch("mycryptopony.commands.pexpect.spawn")
+    def test_child_closed_on_interaction_error(self, mock_spawn: MagicMock) -> None:
+        mock_child = MagicMock()
+        mock_child.expect.side_effect = pexpect.ExceptionPexpect("prompt not seen")
+        mock_spawn.return_value = mock_child
+
+        ok, _ = age_decrypt_file(Path("/tmp/test.txt.age"), passphrase="secret")
+        assert ok is False
+        mock_child.close.assert_called_once()
+
 
 # ---------------------------------------------------------------------------
 # minisign_sign_file tests
 # ---------------------------------------------------------------------------
 class TestMinisignSignFile:
-    @patch("mycryptopony.pexpect.spawn")
+    @patch("mycryptopony.commands.pexpect.spawn")
     def test_success(self, mock_spawn: MagicMock) -> None:
         mock_child = MagicMock()
         mock_child.exitstatus = 0
@@ -174,19 +247,36 @@ class TestMinisignSignFile:
         assert ok is True
         assert "Signature created" in msg
         mock_child.sendline.assert_called_once_with("mypass")
+        mock_child.close.assert_called_once()
 
-    @patch("mycryptopony.pexpect.spawn", side_effect=FileNotFoundError)
+    @patch(
+        "mycryptopony.commands.pexpect.spawn",
+        side_effect=pexpect.ExceptionPexpect(
+            "The command was not found or was not executable: minisign"
+        ),
+    )
     def test_minisign_not_found(self, mock_spawn: MagicMock) -> None:
         ok, msg = minisign_sign_file(Path("/tmp/test.txt"), None, None, "pass")
         assert ok is False
-        assert "not found" in msg
+        assert "minisign not found" in msg
+        assert "brew install minisign" in msg
+
+    @patch("mycryptopony.commands.pexpect.spawn")
+    def test_child_closed_on_interaction_error(self, mock_spawn: MagicMock) -> None:
+        mock_child = MagicMock()
+        mock_child.expect.side_effect = pexpect.ExceptionPexpect("prompt not seen")
+        mock_spawn.return_value = mock_child
+
+        ok, _ = minisign_sign_file(Path("/tmp/test.txt"), None, None, "pass")
+        assert ok is False
+        mock_child.close.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
 # minisign_verify_file tests
 # ---------------------------------------------------------------------------
 class TestMinisignVerifyFile:
-    @patch("mycryptopony.run_cmd")
+    @patch("mycryptopony.commands.run_cmd")
     def test_valid_signature(self, mock_run_cmd: MagicMock) -> None:
         mock_run_cmd.return_value = (0, "", "")
         ok, msg = minisign_verify_file(
@@ -195,38 +285,63 @@ class TestMinisignVerifyFile:
         assert ok is True
         assert "valid" in msg
 
-    @patch("mycryptopony.run_cmd")
+    @patch("mycryptopony.commands.run_cmd")
     def test_invalid_signature(self, mock_run_cmd: MagicMock) -> None:
         mock_run_cmd.return_value = (1, "", "signature verification failed")
         ok, msg = minisign_verify_file(
             Path("/tmp/test.txt"), Path("/tmp/test.txt.minisig"), pub_key_path="/tmp/pub.key"
         )
         assert ok is False
+        assert "signature verification failed" in msg
 
 
 # ---------------------------------------------------------------------------
 # mat2_clean_file tests
 # ---------------------------------------------------------------------------
 class TestMat2CleanFile:
-    @patch("mycryptopony.run_cmd")
-    def test_success(self, mock_run_cmd: MagicMock) -> None:
-        mock_run_cmd.return_value = (0, "", "")
-        ok, msg = mat2_clean_file(Path("/tmp/photo.jpg"))
-        assert ok is True
-        assert "photo.jpg.cleaned" in msg
+    @patch("mycryptopony.commands.run_cmd")
+    def test_success(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        """Regression: mat2 writes <stem>.cleaned<suffix>, verified on disk."""
+        source = tmp_path / "photo.jpg"
+        source.write_bytes(b"original")
+        cleaned = tmp_path / "photo.cleaned.jpg"
 
-    @patch("mycryptopony.run_cmd")
+        def run_mat2(cmd: list[str]) -> tuple[int, str, str]:
+            assert cmd == ["mat2", str(source)]
+            cleaned.write_bytes(b"cleaned")
+            return 0, "", ""
+
+        mock_run_cmd.side_effect = run_mat2
+
+        ok, msg = mat2_clean_file(source)
+
+        assert ok is True
+        assert "photo.cleaned.jpg" in msg
+        assert "photo.jpg.cleaned" not in msg
+        assert cleaned.is_file()
+
+    @patch("mycryptopony.commands.run_cmd")
     def test_failure(self, mock_run_cmd: MagicMock) -> None:
         mock_run_cmd.return_value = (1, "", "unsupported format")
         ok, msg = mat2_clean_file(Path("/tmp/weird.xyz"))
         assert ok is False
+        assert "unsupported format" in msg
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_missing_cleaned_file_is_failure(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        """Regression: a zero exit without the cleaned file is not success."""
+        mock_run_cmd.return_value = (0, "", "")
+        ok, msg = mat2_clean_file(tmp_path / "photo.jpg")
+        assert ok is False
+        assert "photo.cleaned.jpg" in msg
+        assert "not found" in msg.lower()
 
 
 # ---------------------------------------------------------------------------
 # rhash_generate_hash tests
 # ---------------------------------------------------------------------------
 class TestRhashGenerateHash:
-    @patch("mycryptopony.run_cmd")
+    @patch("mycryptopony.commands.run_cmd")
     def test_success(self, mock_run_cmd: MagicMock) -> None:
         mock_run_cmd.return_value = (0, "", "")
         ok, msg = rhash_generate_hash(Path("/tmp/doc.pdf"), "sha512")
@@ -238,18 +353,28 @@ class TestRhashGenerateHash:
         assert "--sha512" in cmd
         assert "-o" in cmd
 
-    @patch("mycryptopony.run_cmd")
+    @patch("mycryptopony.commands.run_cmd")
     def test_failure(self, mock_run_cmd: MagicMock) -> None:
         mock_run_cmd.return_value = (1, "", "rhash error")
         ok, msg = rhash_generate_hash(Path("/tmp/doc.pdf"), "blake3")
         assert ok is False
+        assert "rhash error" in msg
+
+    @pytest.mark.parametrize("algorithm", ["md5", "sha1", "SHA512", ""])
+    @patch("mycryptopony.commands.run_cmd")
+    def test_unsupported_algorithm_rejected(self, mock_run_cmd: MagicMock, algorithm: str) -> None:
+        """Regression: only sha512 and blake3 are accepted at the boundary."""
+        ok, msg = rhash_generate_hash(Path("/tmp/doc.pdf"), algorithm)
+        assert ok is False
+        assert "Unsupported" in msg
+        mock_run_cmd.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
 # rhash_verify_hash tests
 # ---------------------------------------------------------------------------
 class TestRhashVerifyHash:
-    @patch("mycryptopony.run_cmd")
+    @patch("mycryptopony.commands.run_cmd")
     def test_hash_matches(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
         expected_hash = "a" * 128
         hash_file = tmp_path / "file.txt.sha512"
@@ -261,7 +386,7 @@ class TestRhashVerifyHash:
         assert ok is True
         assert "matches" in msg
 
-    @patch("mycryptopony.run_cmd")
+    @patch("mycryptopony.commands.run_cmd")
     def test_hash_mismatch(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
         hash_file = tmp_path / "file.txt.sha512"
         hash_file.write_text("a" * 128 + "  file.txt\n")
@@ -280,7 +405,7 @@ class TestRhashVerifyHash:
         assert ok is False
         assert "Unsupported" in msg
 
-    @patch("mycryptopony.run_cmd")
+    @patch("mycryptopony.commands.run_cmd")
     def test_target_file_actually_used(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
         """Regression test: target_file_path must be passed to rhash."""
         hash_file = tmp_path / "file.txt.sha512"
@@ -297,7 +422,7 @@ class TestRhashVerifyHash:
         assert str(target_file) in cmd
         assert str(hash_file) not in cmd
 
-    @patch("mycryptopony.run_cmd")
+    @patch("mycryptopony.commands.run_cmd")
     def test_rhash_failure(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
         hash_file = tmp_path / "file.txt.sha512"
         hash_file.write_text("a" * 128 + "  file.txt\n")
@@ -306,8 +431,9 @@ class TestRhashVerifyHash:
 
         ok, msg = rhash_verify_hash(hash_file, tmp_path / "file.txt")
         assert ok is False
+        assert "rhash crashed" in msg
 
-    @patch("mycryptopony.run_cmd")
+    @patch("mycryptopony.commands.run_cmd")
     def test_unreadable_hash_file(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
         hash_file = tmp_path / "nonexistent.sha512"
         mock_run_cmd.return_value = (0, "a" * 128 + "  file.txt\n", "")
@@ -321,40 +447,101 @@ class TestRhashVerifyHash:
 # croc_send tests
 # ---------------------------------------------------------------------------
 class TestCrocSend:
-    @patch("mycryptopony.run_cmd")
+    @patch("mycryptopony.commands.run_cmd")
     def test_success_with_code(self, mock_run_cmd: MagicMock) -> None:
         mock_run_cmd.return_value = (0, "Code is: puma-moral-builder\n", "Sending...\n")
         ok, msg = croc_send(Path("/tmp/file.txt"))
         assert ok is True
         assert "puma-moral-builder" in msg
 
-    @patch("mycryptopony.run_cmd")
+    @patch("mycryptopony.commands.run_cmd")
     def test_success_without_code(self, mock_run_cmd: MagicMock) -> None:
         mock_run_cmd.return_value = (0, "Sent.\n", "")
         ok, msg = croc_send(Path("/tmp/file.txt"))
         assert ok is True
         assert "code not found" in msg
 
-    @patch("mycryptopony.run_cmd")
+    @patch("mycryptopony.commands.run_cmd")
     def test_failure(self, mock_run_cmd: MagicMock) -> None:
         mock_run_cmd.return_value = (1, "", "connection refused")
         ok, msg = croc_send(Path("/tmp/file.txt"))
         assert ok is False
+        assert "connection refused" in msg
 
 
 # ---------------------------------------------------------------------------
 # croc_receive tests
 # ---------------------------------------------------------------------------
 class TestCrocReceive:
-    @patch("mycryptopony.run_cmd")
+    @patch("mycryptopony.commands.run_cmd")
     def test_success(self, mock_run_cmd: MagicMock) -> None:
         mock_run_cmd.return_value = (0, "File received.\n", "")
         ok, msg = croc_receive("puma-moral-builder")
         assert ok is True
         assert "Received" in msg
 
-    @patch("mycryptopony.run_cmd")
+    @patch("mycryptopony.commands.run_cmd")
     def test_failure(self, mock_run_cmd: MagicMock) -> None:
         mock_run_cmd.return_value = (1, "", "code expired")
         ok, msg = croc_receive("bad-code")
         assert ok is False
+        assert "code expired" in msg
+
+
+# ---------------------------------------------------------------------------
+# croc overwrite safety and code validation
+# ---------------------------------------------------------------------------
+class TestCrocSafety:
+    @patch("mycryptopony.commands.run_cmd")
+    def test_receive_default_does_not_overwrite(self, mock_run_cmd: MagicMock) -> None:
+        mock_run_cmd.return_value = (0, "File received.\n", "")
+        assert croc_receive("puma-moral-builder")[0] is True
+        assert "--overwrite" not in mock_run_cmd.call_args[0][0]
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_receive_overwrite_is_opt_in(self, mock_run_cmd: MagicMock) -> None:
+        mock_run_cmd.return_value = (0, "File received.\n", "")
+        assert croc_receive("puma-moral-builder", overwrite=True)[0] is True
+        assert "--overwrite" in mock_run_cmd.call_args[0][0]
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_send_default_does_not_overwrite(self, mock_run_cmd: MagicMock) -> None:
+        mock_run_cmd.return_value = (0, "Sent.\n", "")
+        assert croc_send(Path("/tmp/file.txt"))[0] is True
+        assert "--overwrite" not in mock_run_cmd.call_args[0][0]
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_send_overwrite_is_opt_in(self, mock_run_cmd: MagicMock) -> None:
+        mock_run_cmd.return_value = (0, "Sent.\n", "")
+        assert croc_send(Path("/tmp/file.txt"), overwrite=True)[0] is True
+        assert "--overwrite" in mock_run_cmd.call_args[0][0]
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "",
+            "ab",
+            "-puma-moral",
+            "puma-moral-",
+            "puma--moral",
+            "puma moral",
+            "puma_moral",
+            "puma/moral",
+            "puma.moral",
+            "a" * 65,
+        ],
+    )
+    @patch("mycryptopony.commands.run_cmd")
+    def test_bad_code_rejected_before_spawn(self, mock_run_cmd: MagicMock, code: str) -> None:
+        """Regression: only code-like tokens reach croc."""
+        ok, msg = croc_receive(code)
+        assert ok is False
+        assert "code" in msg.lower()
+        mock_run_cmd.assert_not_called()
+
+    @pytest.mark.parametrize("code", ["puma-moral-builder", "abc123", "a" * 64, "ABC-123"])
+    @patch("mycryptopony.commands.run_cmd")
+    def test_good_code_accepted(self, mock_run_cmd: MagicMock, code: str) -> None:
+        mock_run_cmd.return_value = (0, "File received.\n", "")
+        assert croc_receive(code)[0] is True
+        assert code in mock_run_cmd.call_args[0][0]

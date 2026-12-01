@@ -8,15 +8,19 @@ version = "0.1.0"
 description = "A friendly terminal UI for age, minisign, mat2, rhash, and croc."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Vitaly" }]
 dependencies = [
-    "textual>=0.40.0",
+    "textual>=8.0,<9",
     "pexpect>=4.8.0",
 ]
 
 [project.scripts]
 mycryptopony = "mycryptopony:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mycryptopony"]
 
 [tool.ruff]
 line-length = 100
@@ -36,12 +40,12 @@ testpaths = ["tests"]
 addopts = "-ra"
 
 [tool.coverage.run]
-source = ["mycryptopony"]
+source = ["src/mycryptopony"]
 branch = true
 
 [tool.coverage.report]
 show_missing = true
-fail_under = 45
+fail_under = 80
 
 [dependency-groups]
 dev = [

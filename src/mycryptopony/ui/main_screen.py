@@ -1,0 +1,125 @@
+"""Home screen: nine actions, preview, tool status and last result."""
+
+from __future__ import annotations
+
+from importlib import import_module
+from typing import cast
+
+from textual import events, on
+from textual.app import ComposeResult
+from textual.containers import Horizontal, ScrollableContainer, Vertical
+from textual.screen import Screen
+from textual.widgets import Button, Footer, Header, Static
+
+from mycryptopony.commands import check_tools
+
+ACTIONS: tuple[tuple[str, str], ...] = (
+    ("Encrypt", "Age: encrypt a file with a passphrase or recipient"),
+    ("Decrypt", "Age: decrypt a file with a passphrase or identity"),
+    ("Sign", "Minisign: create a detached signature"),
+    ("Verify", "Minisign: check a file against its signature"),
+    ("Hash Gen", "rhash: write a hash file next to the original"),
+    ("Hash Verify", "rhash: compare a file with a saved hash"),
+    ("Clean", "mat2: create a metadata-free copy"),
+    ("Send", "croc: send a file or folder"),
+    ("Receive", "croc: receive a file with a code"),
+)
+
+_SCREEN_SPECS: dict[int, tuple[str, str]] = {
+    1: ("mycryptopony.ui.crypto", "EncryptScreen"),
+    2: ("mycryptopony.ui.crypto", "DecryptScreen"),
+    3: ("mycryptopony.ui.signing", "SignScreen"),
+    4: ("mycryptopony.ui.signing", "VerifyScreen"),
+    5: ("mycryptopony.ui.hashing", "HashGenScreen"),
+    6: ("mycryptopony.ui.hashing", "HashVerifyScreen"),
+    7: ("mycryptopony.ui.privacy", "CleanScreen"),
+    8: ("mycryptopony.ui.transfer", "SendScreen"),
+    9: ("mycryptopony.ui.transfer", "ReceiveScreen"),
+}
+
+
+class MainScreen(Screen[None]):
+    """Keyboard-first launch pad; form modules are imported only on demand."""
+
+    BINDINGS = [
+        (str(index), f"open_action({index})", name)
+        for index, (name, _description) in enumerate(ACTIONS, start=1)
+    ]
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Static("MyCryptoPony  /  cryptographic toolkit", id="app_title")
+        with Horizontal(id="main_layout"):
+            with Vertical(id="sidebar"):
+                yield Static("Actions", classes="section-title")
+                with ScrollableContainer(id="action_list"):
+                    for index, (name, description) in enumerate(ACTIONS, start=1):
+                        with Horizontal(classes="action-row"):
+                            yield Button(
+                                f"{index}. {name}",
+                                id=f"action_{index}",
+                                classes="action-button",
+                            )
+                            yield Static(description, classes="action-description")
+            with Vertical(id="content"):
+                yield Static("Preview", classes="section-title")
+                yield Static("", id="preview", classes="preview")
+                yield Static("", id="tool_status", classes="status-strip")
+                yield Static("", id="last_result", classes="last-result")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self._show_preview(1)
+        self._refresh_status()
+        self._refresh_last_result()
+
+    def _show_preview(self, index: int) -> None:
+        name, description = ACTIONS[index - 1]
+        lines = [name, "", description, "", f"Press {index} to open this tool."]
+        self.query_one("#preview", Static).update(chr(10).join(lines))
+
+    def _refresh_status(self) -> None:
+        statuses = check_tools()
+        parts = [
+            (
+                f"{status.name}: ready"
+                if status.path
+                else f"{status.name}: missing - brew install {status.name}"
+            )
+            for status in statuses
+        ]
+        self.query_one("#tool_status", Static).update(
+            "Tools  |  " + ("   ".join(parts) if parts else "none detected")
+        )
+
+    def _refresh_last_result(self) -> None:
+        last_result = getattr(self.app, "last_result", "")
+        self.query_one("#last_result", Static).update(
+            f"Last result: {last_result}" if last_result else "Last result: none yet"
+        )
+
+    def open_action(self, index: int) -> None:
+        """Lazily import and push the screen for the numbered action."""
+        index = int(index)
+        if not 1 <= index <= len(ACTIONS):
+            return
+        module_name, class_name = _SCREEN_SPECS[index]
+        screen_class = cast(type[Screen[None]], getattr(import_module(module_name), class_name))
+        self.app.push_screen(screen_class(), callback=self._on_action_closed)
+
+    def _on_action_closed(self, _result: object) -> None:
+        self._refresh_last_result()
+
+    @on(events.ScreenResume)
+    def _resumed(self) -> None:
+        self._refresh_last_result()
+
+    async def action_open_action(self, index: int) -> None:
+        self.open_action(index)
+
+    @on(events.DescendantFocus, "#action_list")
+    def _focused_action(self, event: events.DescendantFocus) -> None:
+        focused_id = event.widget.id or ""
+        suffix = focused_id.removeprefix("action_")
+        if suffix.isdigit():
+            self._show_preview(int(suffix))

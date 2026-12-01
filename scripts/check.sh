@@ -22,7 +22,7 @@ case "$mode" in
   fast)
     run_step "ruff check" uv run ruff check .
     run_step "ruff format --check" uv run ruff format --check .
-    run_step "mypy" uv run mypy mycryptopony.py tests
+    run_step "mypy" uv run mypy src tests
     run_step "pytest" uv run pytest -q
     run_step "detect-secrets" uv run detect-secrets-hook --baseline .secrets.baseline ${files[@]+"${files[@]}"}
     run_step "git diff --cached --check" git diff --cached --check
@@ -31,9 +31,9 @@ case "$mode" in
     run_step "uv lock --check" uv lock --check
     run_step "ruff check" uv run ruff check .
     run_step "ruff format --check" uv run ruff format --check .
-    run_step "mypy" uv run mypy mycryptopony.py tests
+    run_step "mypy" uv run mypy src tests
     run_step "pytest --cov" uv run pytest -q --cov=mycryptopony --cov-report=term-missing
-    run_step "bandit" uv run bandit -q mycryptopony.py
+    run_step "bandit" uv run bandit -q -r src
     if [ "${SKIP_NETWORK:-0}" = "1" ]; then
       echo "== pip-audit (SKIPPED: SKIP_NETWORK=1)"
     else

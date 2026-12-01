@@ -1,102 +1,117 @@
 # MyCryptoPony
 
 <p align="center">
-  <img src="logo/logo.PNG" alt="MyCryptoPony Logo" width="200">
+  <img src="logo/logo.PNG" alt="MyCryptoPony logo" width="200">
 </p>
 
-A friendly terminal UI (TUI) that wraps five cryptography and privacy CLI tools — [age](https://github.com/FiloSottile/age), [minisign](https://jedisct1.github.io/minisign/), [mat2](https://0xacab.org/jvoisin/mat2), [rhash](https://github.com/rhash/RHash), and [croc](https://github.com/schollz/croc) — into a single menu.
-
-![Python](https://img.shields.io/badge/python-3.10+-blue)
-![Platform](https://img.shields.io/badge/platform-macOS-lightgrey)
-![License](https://img.shields.io/badge/license-MIT-green)
 [![CI](https://github.com/wevelostdancin/MyCryptoPony/actions/workflows/ci.yml/badge.svg)](https://github.com/wevelostdancin/MyCryptoPony/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/wevelostdancin/MyCryptoPony/actions/workflows/codeql.yml/badge.svg)](https://github.com/wevelostdancin/MyCryptoPony/actions/workflows/codeql.yml)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![Platform](https://img.shields.io/badge/platform-macOS-lightgrey)
+![License](https://img.shields.io/badge/license-MIT-green)
+
+A keyboard-first terminal cockpit for personal file cryptography. MyCryptoPony wraps five audited command-line tools in one consistent Textual interface:
+
+| Tool | What the app does with it |
+| --- | --- |
+| [age](https://github.com/FiloSottile/age) | Encrypt/decrypt files with a passphrase or a recipient/identity key |
+| [minisign](https://jedisct1.github.io/minisign/) | Sign files and verify signatures |
+| [mat2](https://0xacab.org/jvoisin/mat2) | Strip metadata into a separate `.cleaned` copy |
+| [rhash](https://github.com/rhash/RHash) | Generate and verify SHA-512 / BLAKE3 checksum files |
+| [croc](https://github.com/schollz/croc) | Send files and receive them with a code phrase |
+
+This is a personal tool for macOS. It does not implement cryptography itself — it delegates to the tools above and keeps them honest about paths, errors and overwrites.
 
 ## Features
 
-- **Age encryption/decryption** — passphrase or public key, non-blocking password prompts via `pexpect`.
-- **Minisign signing/verification** — with the default key path `~/.minisign/`.
-- **Metadata cleaning (mat2)** — creates a safe `.cleaned` copy, leaving the original untouched.
-- **Hashes (rhash)** — generate/verify SHA-512 or BLAKE3 checksums in standard `.algo` files.
-- **Secure transfer (croc)** — send files/folders and get a human-readable receive code.
-- **Built-in file browser** — modal directory tree starting at `/`, including `/Volumes/` on macOS.
+- Nine actions behind a single menu: Encrypt, Decrypt, Sign, Verify, Hash Gen, Hash Verify, Clean, Send, Receive.
+- Always-visible tool status and a `doctor` report that tells you exactly what to install.
+- Keyboard-first: digits `1`–`9` open actions, `d` opens doctor, `q` quits, `Esc` goes back.
+- Labelled forms with a persistent result panel; passphrases never appear in process arguments.
+- Safe defaults: received files are not silently overwritten, and cleaning never touches the original.
+- Small JSON config for key paths, default hash algorithm, timeout and croc overwrite policy.
 
 ## Requirements
 
-- Python 3.10+ and [uv](https://docs.astral.sh/uv/) for the managed local environment.
-- System tools (macOS/Homebrew):
+- macOS, Python 3.10+ and [uv](https://docs.astral.sh/uv/).
+- The five CLI tools:
 
       brew install age minisign mat2 rhash croc
 
-## Installation
+## Install and run
 
     git clone https://github.com/wevelostdancin/MyCryptoPony.git
     cd MyCryptoPony
     uv sync
-
-`uv sync` creates a local `.venv` and installs pinned dependencies from `uv.lock`.
-The lock file is committed — never edit it by hand; use `uv add <pkg>` / `uv remove <pkg>`.
-
-## Usage
-
     uv run mycryptopony
 
-or run the script directly:
+`uv sync` creates a local `.venv` and installs exactly the versions pinned in `uv.lock`. Use `uv add` / `uv remove` for dependency changes; never edit the lock file by hand.
 
-    uv run python mycryptopony.py
+Check your machine before using the app:
 
-Main menu: Encrypt, Decrypt, Sign, Verify, Hash Gen, Hash Verify, Clean, Send, Receive, Exit.
-`Tab` / `Shift+Tab` navigate widgets, `Enter` activates, `Esc` closes a modal or goes back.
+    uv run mycryptopony --doctor
 
-### Generating an age keypair
+Each tool is reported as available or missing, with the brew command that fixes it.
+
+## Configuration
+
+Optional config lives at `~/.config/mycryptopony/config.json` and is created on first use:
+
+    {
+      "default_secret_key": "",
+      "default_public_key": "",
+      "hash_algorithm": "sha512",
+      "timeout_sec": 300,
+      "start_dir": "~",
+      "croc_overwrite": false,
+      "recent_paths": []
+    }
+
+Empty key paths fall back to `~/.minisign/minisign.key` and `~/.minisign/minisign.pub`. A corrupt or missing config is ignored in favour of defaults.
+
+### Key pairs
 
     age-keygen -o key.txt          # private key — keep it secret
     age-keygen -y key.txt          # matching public key
-
-Use the public key as the recipient when encrypting and `key.txt` as the identity when decrypting.
-
-### Generating a minisign keypair
-
-    minisign -G                    # prompts for a passphrase
-
-This creates `~/.minisign/minisign.key` (secret) and `~/.minisign/minisign.pub` (shareable).
+    minisign -G                    # creates ~/.minisign/minisign.key and minisign.pub
 
 ## Development
 
-The project follows the `newproj agent` contract. One command is the whole local gate, identical to CI:
+The repository follows the `newproj agent` contract: one gate locally and in CI.
 
-    make check    # uv lock --check, ruff, format, mypy, pytest+coverage, bandit, pip-audit, detect-secrets, diff --check
+    make check    # lock, ruff, format, mypy, pytest+coverage, bandit, pip-audit, detect-secrets, diff
     make fast     # quick pre-commit cycle
     make fix      # explicit ruff/format autofix
 
-Add dependencies with `uv add <pkg>`; dev-only tools with `uv add --dev <pkg>`. Both update `pyproject.toml` and `uv.lock`.
-Without network access, run `SKIP_NETWORK=1 make check` — `pip-audit` is skipped with a message.
-
-Git hooks are configured via `core.hooksPath = .githooks` (`pre-commit`: fast, `pre-push`: full). After a fresh clone, re-run:
+Design documents live in `docs/superpowers/specs/` and plans in `docs/superpowers/plans/`. Read `AGENTS.md` before changing code. Git hooks are installed via `core.hooksPath = .githooks`; after a fresh clone:
 
     git config core.hooksPath .githooks
 
-CI runs `make check` on every push and PR; Dependabot updates uv and Actions weekly. CodeQL is configured in `.github/workflows/codeql.yml` and works on this public repository without GitHub Code Security. For a required status check, mark the `check` job as required for `main` in repository settings.
+Without network access: `SKIP_NETWORK=1 make check` (pip-audit is skipped explicitly).
 
 ## Project structure
 
-    mycryptopony.py          # application and command wrappers
-    tests/test_commands.py   # unit tests (external tools are mocked)
-    pyproject.toml           # metadata, dependencies, tool configuration
-    uv.lock                  # pinned, reproducible environment
-    scripts/check.sh         # single local/CI verification cycle
-    .githooks/               # pre-commit and pre-push gates
-    .github/                 # CI, Dependabot, CodeQL
-    AGENTS.md                # agent development contract
-    logo/                    # project logo
-    LICENSE                  # MIT
+    src/mycryptopony/
+      commands.py      # pure wrappers around the five CLIs
+      config.py        # JSON configuration
+      doctor.py        # tool availability report
+      app.py           # application and bindings
+      ui/              # screens grouped by domain
+    tests/             # command, config, doctor and UI tests
+    scripts/check.sh   # the single local/CI gate
+    .github/           # CI, CodeQL, Dependabot, issue and PR templates
+    docs/superpowers/  # specs and implementation plans
 
-## How it works
+## Safety notes
 
-- Passwords for `age` and `minisign` go through `pexpect` with list-based arguments (no shell injection, no passwords in `ps aux`) in a background thread, so the TUI stays responsive; every subprocess call has a 5-minute timeout.
-- `mat2` writes a `.cleaned` copy; the original is never modified.
-- `rhash` uses `-o` to write standard checksum files that the Verify screen can consume directly.
-- The file picker starts at `/` so external drives under `/Volumes/` are reachable.
+- Passphrases are sent to `age` and `minisign` through pexpect, never through command-line arguments.
+- External commands always use argument lists, no shell.
+- `croc` receive does not pass `--overwrite` unless you explicitly enable it in config.
+- Cleaned files are separate copies; the original is never modified.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Changes are expected to keep `make check` green.
 
 ## License
 
@@ -104,9 +119,4 @@ MIT — see [LICENSE](LICENSE).
 
 ## Acknowledgements
 
-- [age](https://github.com/FiloSottile/age) by Filippo Valsorda
-- [minisign](https://jedisct1.github.io/minisign/) by Frank Denis
-- [mat2](https://0xacab.org/jvoisin/mat2) by Julien Voisin
-- [RHash](https://github.com/rhash/RHash) by Aleksey Kravchenko
-- [croc](https://github.com/schollz/croc) by Zack Scholl
-- [Textual](https://github.com/Textualize/textual) by Textualize
+age by Filippo Valsorda; minisign by Frank Denis; mat2 by Julien Voisin; RHash by Aleksey Kravchenko; croc by Zack Scholl; Textual by Textualize.

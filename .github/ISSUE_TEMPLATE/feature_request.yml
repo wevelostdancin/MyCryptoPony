@@ -1,0 +1,25 @@
+name: Feature request
+description: Suggest a change to the existing nine actions
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        New crypto tools, plugins, key management UI, batch queues, telemetry and web front-ends are out of scope by design. Please explain why the existing actions are not enough.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered

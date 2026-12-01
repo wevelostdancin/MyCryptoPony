@@ -1,0 +1,68 @@
+name: Bug report
+description: Something behaves differently than expected
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Never paste keys, passphrases or encrypted data.
+  - type: input
+    id: version
+    attributes:
+      label: Commit or version
+      placeholder: e.g. main@63fd357
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: macOS version and Python version
+      placeholder: e.g. macOS 15.2, Python 3.13
+    validations:
+      required: true
+  - type: dropdown
+    id: action
+    attributes:
+      label: Affected action
+      options:
+        - Encrypt
+        - Decrypt
+        - Sign
+        - Verify
+        - Hash Gen
+        - Hash Verify
+        - Clean
+        - Send / Receive
+        - Doctor / startup
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Include the message from the result panel, not a screenshot of secrets.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run ...
+        2. Select ...
+        3. See ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: input
+    id: tools
+    attributes:
+      label: CLI tool versions
+      placeholder: "age --version, minisign -v, rhash -v, croc -v, mat2 --version"
