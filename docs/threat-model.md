@@ -27,6 +27,10 @@ Date: 2026-12-01. Scope: personal tool on one macOS machine. Updated for the har
 - Debuggability for agents: `--doctor --json` (with exit 1 on missing tools) and `--inventory --json` (exit 0) expose the same facts as the TUI without starting it; `python -m mycryptopony` is equivalent.
 
 ## What it does NOT protect
+- **No cancellation**: a running operation cannot be aborted from the TUI; Back/quit are refused while busy and the only bound is the operation timeout.
+- **PATH trust**: tools are resolved by name through shutil.which; a compromised PATH or install directory can substitute a binary, and that binary would receive the passphrase over the pty.
+- **TOCTOU window for external-tool outputs**: wrappers refuse existing outputs before calling age/rhash/mat2, but the tool creates the file itself, so a local attacker racing between the check and the write is not fully excluded. seal/unseal use O_EXCL|O_NOFOLLOW and are not affected.
+- **Library default public key**: minisign_verify_file() still falls back to ~/.minisign/minisign.pub when called without a key; the UI passes config defaults and Unseal requires an explicit key, but direct library callers should pass one.
 - **Key substitution / pinning**: the public key passed to Unseal is trusted because the user supplied it. Key pinning and TOFU are on the roadmap, not implemented.
 - **No sandbox**: the app does not isolate the external tools or the process from the host account.
 - Harvest-now-decrypt-later: X25519 and passphrase-based age are not post-quantum safe. The shelf-life warning is informational; hybrid/PQ recipients are not implemented yet.
@@ -36,7 +40,7 @@ Date: 2026-12-01. Scope: personal tool on one macOS machine. Updated for the har
 - Recipient-side trust: a croc code is a shared secret, not identity. Verify out of band that the expected person sent the file.
 
 ## Why Seal/Unseal exists
-The nine standalone actions are correct building blocks but easy to combine incorrectly. Seal performs hash, sign, bundle, encrypt atomically; Unseal decrypts, verifies signature, verifies SHA-256, then writes output. It uses only standard formats (tar, JSON, minisign detached signature, age) and implements no custom cryptography.
+The eleven standalone actions are correct building blocks but easy to combine incorrectly. Seal performs hash, sign, bundle, encrypt atomically; Unseal decrypts, verifies signature, verifies SHA-256, then writes output. It uses only standard formats (tar, JSON, minisign detached signature, age) and implements no custom cryptography.
 
 ## Decision record
 PQ keys, ML-DSA, C2PA, signed audit, key pinning and agent attestations were deliberately deferred. They require either a stable upstream PQ path or a real verifier that consumes the artefacts; adding them without one would increase complexity without adding assurance.
