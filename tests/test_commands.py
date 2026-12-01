@@ -1175,3 +1175,77 @@ class TestWrapperErrorSanitizing:
         assert ok is False
         assert "\x1b" not in msg
         assert len(msg) <= 300
+
+
+class TestSigOutputAndCrocCode:
+    @patch("mycryptopony.commands.pexpect.spawn")
+    def test_existing_signature_is_refused(self, mock_spawn: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "msg.txt")
+        key = _existing(tmp_path, "key")
+        _existing(tmp_path, "msg.txt.minisig")
+        ok, msg = minisign_sign_file(source, None, str(key), "pw")
+        assert ok is False
+        assert "Output already exists" in msg
+        assert "refusing to overwrite" in msg
+        mock_spawn.assert_not_called()
+
+    @patch("mycryptopony.commands.pexpect.spawn")
+    def test_relative_sig_path_is_resolved(
+        self, mock_spawn: MagicMock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        source = _existing(tmp_path, "msg.txt")
+        key = _existing(tmp_path, "key")
+        child = MagicMock()
+        child.exitstatus = 0
+        child.signalstatus = None
+        child.before = b""
+        child.wait.side_effect = lambda: (tmp_path / "sig.minisig").write_bytes(b"sig")
+        mock_spawn.return_value = child
+
+        ok, msg = minisign_sign_file(source, Path("sig.minisig"), str(key), "pw")
+
+        assert ok is True
+        absolute = str((tmp_path / "sig.minisig").resolve())
+        assert absolute in msg
+        assert absolute in mock_spawn.call_args.args[1]
+
+    @patch("mycryptopony.commands.pexpect.spawn")
+    def test_missing_signature_after_prompt_is_failure(
+        self, mock_spawn: MagicMock, tmp_path: Path
+    ) -> None:
+        source = _existing(tmp_path, "msg.txt")
+        key = _existing(tmp_path, "key")
+        child = MagicMock()
+        child.exitstatus = 0
+        child.signalstatus = None
+        child.before = b""
+        mock_spawn.return_value = child
+
+        ok, msg = minisign_sign_file(source, None, str(key), "pw")
+
+        assert ok is False
+        assert "created no output" in msg
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_garbage_croc_code_is_not_reported(
+        self, mock_run_cmd: MagicMock, tmp_path: Path
+    ) -> None:
+        payload = _existing(tmp_path, "file.txt")
+        mock_run_cmd.return_value = (0, "Code is: \x1b[31m!!evil!!\x1b[0m\n", "")
+        ok, msg = croc_send(payload)
+        assert ok is True
+        assert "!!evil!!" not in msg
+        assert "\x1b" not in msg
+        assert "code not found" in msg
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_ansi_wrapped_croc_code_is_cleaned(
+        self, mock_run_cmd: MagicMock, tmp_path: Path
+    ) -> None:
+        payload = _existing(tmp_path, "file.txt")
+        mock_run_cmd.return_value = (0, "Code is: \x1b[32mpuma-moral-builder\x1b[0m\n", "")
+        ok, msg = croc_send(payload)
+        assert ok is True
+        assert "puma-moral-builder" in msg
+        assert "\x1b" not in msg
