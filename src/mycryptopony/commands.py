@@ -90,6 +90,28 @@ def _check_recipient(recipient: str) -> str | None:
     return None
 
 
+def _guard_output(path: Path) -> str | None:
+    """Pre-flight: never clobber an existing output (or a symlink to one)."""
+    if path.exists() or path.is_symlink():
+        return f"Output already exists: {path} (refusing to overwrite)"
+    return None
+
+
+def _output_problem(path: Path, tool: str) -> str | None:
+    """Post-flight: success requires a non-empty artifact on disk."""
+    if not _nonempty_file(path):
+        return f"{tool} reported success but created no output"
+    return None
+
+
+def _chmod_private(path: Path) -> None:
+    """Best-effort 0600 for files that can contain plaintext."""
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+
+
 class ToolStatus(NamedTuple):
     """Resolved path and install hint for one external tool."""
 
@@ -264,6 +286,9 @@ def age_encrypt_file(
             return False, problem
     if output_path is None:
         output_path = input_path.with_suffix(input_path.suffix + ".age")
+    problem = _guard_output(output_path)
+    if problem:
+        return False, problem
     started = time.monotonic()
 
     if passphrase:
@@ -274,6 +299,9 @@ def age_encrypt_file(
             f"Encrypted: {output_path}",
         )
         if ok:
+            problem = _output_problem(output_path, "age")
+            if problem:
+                return False, problem
             return True, _report(
                 f"Encrypted: {output_path}",
                 [
@@ -298,6 +326,9 @@ def age_encrypt_file(
         ]
         code, _, err = run_cmd(cmd)
         if code == 0:
+            problem = _output_problem(output_path, "age")
+            if problem:
+                return False, problem
             return True, _report(
                 f"Encrypted: {output_path}",
                 [
@@ -335,6 +366,9 @@ def age_decrypt_file(
             if input_path.suffix == ".age"
             else input_path.with_suffix(input_path.suffix + ".dec")
         )
+    problem = _guard_output(output_path)
+    if problem:
+        return False, problem
 
     started = time.monotonic()
     if passphrase:
@@ -345,6 +379,10 @@ def age_decrypt_file(
             f"Decrypted: {output_path}",
         )
         if ok:
+            problem = _output_problem(output_path, "age")
+            if problem:
+                return False, problem
+            _chmod_private(output_path)
             return True, _report(
                 f"Decrypted: {output_path}",
                 [
@@ -369,6 +407,10 @@ def age_decrypt_file(
         ]
         code, _, err = run_cmd(cmd)
         if code == 0:
+            problem = _output_problem(output_path, "age")
+            if problem:
+                return False, problem
+            _chmod_private(output_path)
             return True, _report(
                 f"Decrypted: {output_path}",
                 [
@@ -409,6 +451,7 @@ def minisign_sign_file(  # nosec B107
         ["-S", "-x", str(sig_path), "-s", secret_key_path, "-m", str(input_path)],
         [(r"[Pp]assword:", passphrase)],
         f"Signature created: {sig_path}",
+        eof_success_file=sig_path,
     )
     if ok:
         return True, _report(
@@ -462,6 +505,9 @@ def mat2_clean_file(input_path: Path) -> tuple[bool, str]:
     if problem:
         return False, problem
     cleaned_path = input_path.with_name(f"{input_path.stem}.cleaned{input_path.suffix}")
+    problem = _guard_output(cleaned_path)
+    if problem:
+        return False, problem
     try:
         before = input_path.stat().st_size
     except OSError:
@@ -472,6 +518,10 @@ def mat2_clean_file(input_path: Path) -> tuple[bool, str]:
         return False, err or "Failed to clean metadata"
     if not cleaned_path.is_file():
         return False, f"Cleaned file not found: {cleaned_path}"
+    problem = _output_problem(cleaned_path, "mat2")
+    if problem:
+        return False, problem
+    _chmod_private(cleaned_path)
     after = cleaned_path.stat().st_size
     notes = [line.strip() for line in (out + err).splitlines() if line.strip()]
     return True, _report(
@@ -497,11 +547,22 @@ def rhash_generate_hash(input_path: Path, algorithm: str) -> tuple[bool, str]:
         return False, problem
 
     output_path = input_path.with_suffix(f"{input_path.suffix}.{algorithm}")
+    problem = _guard_output(output_path)
+    if problem:
+        return False, problem
     cmd = ["rhash", f"--{algorithm}", "-o", str(output_path), str(input_path)]
     started = time.monotonic()
-    code, out, err = run_cmd(cmd)
+    code, _, err = run_cmd(cmd)
     if code == 0:
-        digest = _extract_hex_digest(out) or "digest written to hash file"
+        problem = _output_problem(output_path, "rhash")
+        if problem:
+            return False, problem
+        digest = "digest written to hash file"
+        try:
+            contents = output_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            contents = ""
+        digest = _extract_hex_digest(contents) or digest
         return True, _report(
             f"Hash generated and saved to: {output_path}",
             [

@@ -146,6 +146,7 @@ class TestAgeEncryptFile:
         mock_child.signalstatus = None
         mock_child.before = b""
         mock_spawn.return_value = mock_child
+        mock_child.wait.side_effect = lambda: Path(f"{source}.age").write_bytes(b"cipher")
 
         ok, msg = age_encrypt_file(source, passphrase="secret123")
         assert ok is True
@@ -156,7 +157,12 @@ class TestAgeEncryptFile:
     @patch("mycryptopony.commands.run_cmd")
     def test_recipient_success(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
         source = _existing(tmp_path, "test.txt")
-        mock_run_cmd.return_value = (0, "", "")
+
+        def encrypt(_cmd: list[str]) -> tuple[int, str, str]:
+            Path(f"{source}.age").write_bytes(b"cipher")
+            return 0, "", ""
+
+        mock_run_cmd.side_effect = encrypt
         ok, msg = age_encrypt_file(source, recipient="age1abc...")
         assert ok is True
         assert "Encrypted" in msg
@@ -203,6 +209,7 @@ class TestAgeDecryptFile:
         mock_child.signalstatus = None
         mock_child.before = b""
         mock_spawn.return_value = mock_child
+        mock_child.wait.side_effect = lambda: source.with_suffix("").write_bytes(b"plain")
 
         ok, msg = age_decrypt_file(source, passphrase="secret123")
         assert ok is True
@@ -213,7 +220,12 @@ class TestAgeDecryptFile:
     def test_identity_success(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
         source = _existing(tmp_path, "test.txt.age")
         identity = _existing(tmp_path, "key.txt")
-        mock_run_cmd.return_value = (0, "", "")
+
+        def decrypt(_cmd: list[str]) -> tuple[int, str, str]:
+            source.with_suffix("").write_bytes(b"plain")
+            return 0, "", ""
+
+        mock_run_cmd.side_effect = decrypt
         ok, msg = age_decrypt_file(source, identity=identity)
         assert ok is True
         assert "Decrypted" in msg
@@ -259,6 +271,7 @@ class TestMinisignSignFile:
         mock_child.signalstatus = None
         mock_child.before = b""
         mock_spawn.return_value = mock_child
+        mock_child.wait.side_effect = lambda: Path(f"{source}.minisig").write_bytes(b"sig")
 
         ok, msg = minisign_sign_file(
             source, sig_path=None, secret_key_path=str(key), passphrase="mypass"
@@ -371,7 +384,12 @@ class TestRhashGenerateHash:
     @patch("mycryptopony.commands.run_cmd")
     def test_success(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
         source = _existing(tmp_path, "doc.pdf")
-        mock_run_cmd.return_value = (0, "", "")
+
+        def make_hash(_cmd: list[str]) -> tuple[int, str, str]:
+            Path(f"{source}.sha512").write_text("a" * 128 + "  doc.pdf\n")
+            return 0, "", ""
+
+        mock_run_cmd.side_effect = make_hash
         ok, msg = rhash_generate_hash(source, "sha512")
         assert ok is True
         assert "doc.pdf.sha512" in msg
@@ -610,7 +628,12 @@ class TestDetailedReports:
     def test_hash_report_includes_digest(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
         source = _existing(tmp_path, "doc.pdf")
         digest = "a" * 128
-        mock_run_cmd.return_value = (0, f"{digest}  doc.pdf\n", "")
+
+        def make_hash(_cmd: list[str]) -> tuple[int, str, str]:
+            Path(f"{source}.sha512").write_text(f"{digest}  doc.pdf\n")
+            return 0, "", ""
+
+        mock_run_cmd.side_effect = make_hash
         ok, msg = rhash_generate_hash(source, "sha512")
         assert ok is True
         assert "Algorithm" in msg and digest in msg
@@ -653,7 +676,12 @@ class TestInteractiveHardening:
         child.exitstatus = None
         child.signalstatus = None
         child.before = b""
-        child.wait.side_effect = lambda: setattr(child, "exitstatus", 0)
+
+        def finish() -> None:
+            child.exitstatus = 0
+            Path(f"{source}.age").write_bytes(b"cipher")
+
+        child.wait.side_effect = finish
         mock_spawn.return_value = child
 
         ok, msg = age_encrypt_file(source, passphrase="secret")
@@ -821,7 +849,12 @@ class TestPreFlightAndReports:
         self, mock_run_cmd: MagicMock, recipient: str, tmp_path: Path
     ) -> None:
         source = _existing(tmp_path, "msg.txt")
-        mock_run_cmd.return_value = (0, "", "")
+
+        def encrypt(_cmd: list[str]) -> tuple[int, str, str]:
+            Path(f"{source}.age").write_bytes(b"cipher")
+            return 0, "", ""
+
+        mock_run_cmd.side_effect = encrypt
         assert age_encrypt_file(source, recipient=recipient)[0] is True
 
     @patch("mycryptopony.commands.run_cmd")
@@ -857,3 +890,116 @@ class TestPreFlightAndReports:
         assert lines[2].startswith("  output")
         assert sum(line.startswith("  tool") for line in lines) == 1
         assert "\\n" in lines[2]
+
+
+# ---------------------------------------------------------------------------
+# Overwrite guards, post-flight artifacts and permissions
+# ---------------------------------------------------------------------------
+class TestOutputSafety:
+    @patch("mycryptopony.commands.pexpect.spawn")
+    def test_existing_age_output_is_refused(self, mock_spawn: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "msg.txt")
+        Path(f"{source}.age").write_bytes(b"old")
+        ok, msg = age_encrypt_file(source, passphrase="pw")
+        assert ok is False
+        assert "Output already exists" in msg and "refusing to overwrite" in msg
+        mock_spawn.assert_not_called()
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_existing_decrypt_output_is_refused(
+        self, mock_run_cmd: MagicMock, tmp_path: Path
+    ) -> None:
+        source = _existing(tmp_path, "msg.age")
+        _existing(tmp_path, "msg")
+        ok, msg = age_decrypt_file(source, passphrase="pw")
+        assert ok is False
+        assert "Output already exists" in msg
+        mock_run_cmd.assert_not_called()
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_symlink_output_is_refused(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "doc.pdf")
+        (tmp_path / "doc.pdf.sha512").symlink_to(tmp_path / "elsewhere")
+        ok, msg = rhash_generate_hash(source, "sha512")
+        assert ok is False
+        assert "Output already exists" in msg
+        mock_run_cmd.assert_not_called()
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_existing_cleaned_file_is_refused(
+        self, mock_run_cmd: MagicMock, tmp_path: Path
+    ) -> None:
+        source = _existing(tmp_path, "photo.jpg")
+        _existing(tmp_path, "photo.cleaned.jpg")
+        ok, msg = mat2_clean_file(source)
+        assert ok is False
+        assert "Output already exists" in msg
+        mock_run_cmd.assert_not_called()
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_success_without_output_is_failure(
+        self, mock_run_cmd: MagicMock, tmp_path: Path
+    ) -> None:
+        source = _existing(tmp_path, "msg.txt")
+        mock_run_cmd.return_value = (0, "", "")
+        ok, msg = age_encrypt_file(source, recipient="age1abc...")
+        assert ok is False
+        assert "age reported success but created no output" in msg
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_zero_size_cleaned_file_is_failure(
+        self, mock_run_cmd: MagicMock, tmp_path: Path
+    ) -> None:
+        source = _existing(tmp_path, "photo.jpg")
+
+        def empty(_cmd: list[str]) -> tuple[int, str, str]:
+            _existing(tmp_path, "photo.cleaned.jpg", b"")
+            return 0, "", ""
+
+        mock_run_cmd.side_effect = empty
+        ok, msg = mat2_clean_file(source)
+        assert ok is False
+        assert "mat2 reported success but created no output" in msg
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_digest_is_read_from_hash_file(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "doc.pdf")
+        digest = "d" * 128
+
+        def make_hash(_cmd: list[str]) -> tuple[int, str, str]:
+            Path(f"{source}.sha512").write_text(f"{digest}  doc.pdf\n")
+            return 0, "", ""
+
+        mock_run_cmd.side_effect = make_hash
+        ok, msg = rhash_generate_hash(source, "sha512")
+        assert ok is True
+        assert digest in msg
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_decrypted_output_is_private(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "msg.age")
+        identity = _existing(tmp_path, "key.txt")
+        out = tmp_path / "msg"
+
+        def decrypt(_cmd: list[str]) -> tuple[int, str, str]:
+            out.write_bytes(b"plain")
+            out.chmod(0o644)
+            return 0, "", ""
+
+        mock_run_cmd.side_effect = decrypt
+        assert age_decrypt_file(source, identity=identity)[0] is True
+        assert out.stat().st_mode & 0o777 == 0o600
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_cleaned_output_is_private(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "photo.jpg")
+        cleaned = tmp_path / "photo.cleaned.jpg"
+
+        def clean(_cmd: list[str]) -> tuple[int, str, str]:
+            cleaned.write_bytes(b"cleaned")
+            cleaned.chmod(0o644)
+            return 0, "", ""
+
+        mock_run_cmd.side_effect = clean
+        assert mat2_clean_file(source)[0] is True
+        assert cleaned.stat().st_mode & 0o777 == 0o600
