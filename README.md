@@ -58,7 +58,7 @@ Check your machine before using the app:
 
     uv run mycryptopony --doctor
 
-Each tool is reported as available or missing together with its detected version and the brew command that fixes it. `uv run mycryptopony --doctor --json` emits the same data as JSON; `--doctor` exits 1 if any tool or the config check fails. `python -m mycryptopony --doctor` behaves identically. `uv run mycryptopony --inventory --json` prints the local inventory and exits 0 even with no tools installed.
+Each tool is reported as available or missing together with its detected version and the brew command that fixes it. `uv run mycryptopony --doctor --json` emits the same data as JSON; `--doctor` exits 1 if any tool is missing (an unreadable or invalid config is reported in the output but does not change the exit code). `python -m mycryptopony --doctor` behaves identically. `uv run mycryptopony --inventory --json` prints the local inventory and exits 0 even with no tools installed.
 
 ## Configuration
 
@@ -71,6 +71,7 @@ Optional config lives at `~/.config/mycryptopony/config.json` and is created aut
       "timeout_sec": 300,
       "start_dir": "~",
       "croc_overwrite": false,
+      "pq_warning_years": 5,
       "recent_paths": []
     }
 

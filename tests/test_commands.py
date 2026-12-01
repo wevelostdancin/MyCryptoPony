@@ -1269,3 +1269,19 @@ class TestSigOutputAndCrocCode:
         assert ok is False
         assert "exited before prompting" in msg
         assert "cannot decrypt secret key" in msg
+
+
+def test_minisign_dangling_symlink_output_is_refused(tmp_path: Path) -> None:
+    """A dangling symlink must be refused before resolve() follows it."""
+    source = tmp_path / "doc.txt"
+    source.write_text("x")
+    target = tmp_path / "target-dir" / "signature"
+    link = tmp_path / "doc.minisig"
+    link.symlink_to(target)
+
+    ok, msg = minisign_sign_file(source, link, "unused.key", "", timeout=5)
+
+    assert ok is False
+    assert "refusing to overwrite" in msg
+    assert not target.exists()
+    assert link.is_symlink()

@@ -479,10 +479,13 @@ def minisign_sign_file(  # nosec B107
         return False, problem
     if sig_path is None:
         sig_path = input_path.with_suffix(input_path.suffix + ".minisig")
-    sig_path = resolve_path(sig_path)
-    problem = _guard_output(sig_path)
+    # Guard the literal path first: resolve() follows a dangling symlink and would
+    # hide it, letting minisign write through the link to an arbitrary target.
+    literal_sig_path = Path(sig_path).expanduser()
+    problem = _guard_output(literal_sig_path)
     if problem:
         return False, problem
+    sig_path = resolve_path(literal_sig_path)
     if not secret_key_path or not secret_key_path.strip():
         secret_key_path = str(Path.home() / ".minisign" / "minisign.key")
     secret_key_path = str(resolve_path(secret_key_path))
