@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from textual.app import App
 
-from mycryptopony.config import Config, load_config
+from mycryptopony.config import Config, ensure_config, load_config
 from mycryptopony.ui.doctor_screen import DoctorScreen
 from mycryptopony.ui.main_screen import MainScreen
 
@@ -121,6 +121,15 @@ class MyCryptoPonyApp(App[None]):
     .form-subtitle {
         color: $text-muted;
     }
+    .warning-hint {
+        color: $warning;
+    }
+    .hint {
+        color: $text-muted;
+    }
+    .field-label {
+        color: $text-muted;
+    }
     #form_container {
         height: 1fr;
     }
@@ -143,6 +152,10 @@ class MyCryptoPonyApp(App[None]):
 
     def on_mount(self) -> None:
         self.config = load_config()
+        try:
+            ensure_config()
+        except OSError:
+            pass  # a read-only home must not prevent the app from starting
         self.push_screen(MainScreen())
 
     def action_doctor(self) -> None:
