@@ -176,3 +176,35 @@ def test_load_tolerates_old_and_unknown_fields(
     assert records[0].digest == ""
     assert not hasattr(records[0], "legacy")
     assert records[1].status == "failed"
+
+
+def test_send_report_never_stores_receive_code(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    code = "puma-moral-builder"
+    report = f"Send: 'Receive code: {code}'\n  tool          croc\n  code          {code}\n"
+    record = record_from_report("Send", report)
+
+    assert "Receive code: ***" in record.headline
+    assert code not in records_as_json([record])
+
+    path = tmp_path / "inv.jsonl"
+    monkeypatch.setattr("mycryptopony.inventory.inventory_path", lambda: path)
+    append_record(record)
+    assert code not in path.read_text(encoding="utf-8")
+
+
+def test_receive_report_never_stores_code_row() -> None:
+    code = "puma-moral-builder"
+    report = (
+        "Received successfully\n"
+        "  tool          croc\n"
+        f"  code          {code}\n"
+        "  duration      1.20 s\n"
+    )
+
+    record = record_from_report("Receive", report)
+    payload = records_as_json([record])
+
+    assert code not in payload
+    assert "code" not in json.loads(payload)[0]

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timezone
 from pathlib import Path
@@ -67,11 +68,19 @@ _ROW_KEYS = (
 # keeps a value containing newlines from being parsed as an extra row.
 _ROW_PREFIXES = {key: f"  {key:<13} " for key in _ROW_KEYS}
 _KNOWN_FIELDS = frozenset(field.name for field in fields(InventoryRecord))
+# The croc code is a shared secret: never carry it into a stored record.
+_IGNORED_ROW_KEYS = frozenset({"code"})
+_RECEIVE_CODE_RE = re.compile(r"Receive code:\s*\S+")
 
 
 def _clean(value: str) -> str:
     """Remove terminal escapes, control characters and line breaks from a field."""
     return sanitize_control(value).replace("\n", " ")
+
+
+def _mask_receive_code(text: str) -> str:
+    """Replace a croc receive code in visible text with a fixed placeholder."""
+    return _RECEIVE_CODE_RE.sub("Receive code: ***", text)
 
 
 def _rows(report: str) -> dict[str, str]:
@@ -80,7 +89,8 @@ def _rows(report: str) -> dict[str, str]:
     for line in report.splitlines():
         for key, prefix in _ROW_PREFIXES.items():
             if line.startswith(prefix) and key not in rows:
-                rows[key] = _clean(line[len(prefix) :])
+                if key not in _IGNORED_ROW_KEYS:
+                    rows[key] = _clean(line[len(prefix) :])
                 break
         else:
             if rows:
@@ -109,7 +119,7 @@ def _sanitize_record(record: InventoryRecord) -> InventoryRecord:
         output_path=_clean(record.output_path),
         algorithm=_clean(record.algorithm),
         key_id=_clean(record.key_id),
-        headline=_clean(record.headline),
+        headline=_mask_receive_code(_clean(record.headline)),
         timestamp=_clean(record.timestamp),
         schema_version=record.schema_version,
         status=_clean(record.status),
