@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 
 from textual.containers import Vertical
 from textual.widget import Widget
 from textual.widgets import Input, Label, Select
 
-from mycryptopony.commands import rhash_generate_hash, rhash_verify_hash
+from mycryptopony.commands import resolve_path, rhash_generate_hash, rhash_verify_hash
 from mycryptopony.config import load_config
-from mycryptopony.ui.base import BaseFormScreen, PathInput
+from mycryptopony.ui.base import BaseFormScreen, PathInput, screen_config
 
 ALGORITHMS = ("sha512", "blake3")
 
@@ -31,6 +30,7 @@ class HashGenScreen(BaseFormScreen):
 
     title = "Hash Gen"
     subtitle = "Generate a SHA-512 or BLAKE3 hash file."
+    initial_focus_id = "#input-path"
 
     def create_form(self) -> Widget:
         return Vertical(
@@ -49,16 +49,22 @@ class HashGenScreen(BaseFormScreen):
         self.query_one("#input-path").focus()
 
     async def on_submit(self) -> None:
-        path = str(self.query_one("#input-path", Input).value).strip()
+        config = screen_config(self)
+        path_value = str(self.query_one("#input-path", Input).value).strip()
         algorithm = self.query_one("#algorithm", Select).value
         if algorithm not in ALGORITHMS:
             algorithm = _default_algorithm()
 
-        if not path:
+        if path_value == "":
             self.show_result(False, "Choose a file to hash.")
             return
 
-        ok, msg = await asyncio.to_thread(rhash_generate_hash, Path(path), algorithm)
+        ok, msg = await asyncio.to_thread(
+            rhash_generate_hash,
+            resolve_path(path_value),
+            algorithm,
+            timeout=config.timeout_sec,
+        )
         self.show_result(ok, msg)
 
 
@@ -67,6 +73,7 @@ class HashVerifyScreen(BaseFormScreen):
 
     title = "Hash Verify"
     subtitle = "Verify a file against a stored hash file."
+    initial_focus_id = "#hash-path"
 
     def create_form(self) -> Widget:
         return Vertical(
@@ -86,15 +93,21 @@ class HashVerifyScreen(BaseFormScreen):
         self.query_one("#hash-path").focus()
 
     async def on_submit(self) -> None:
-        hash_path = str(self.query_one("#hash-path", Input).value).strip()
-        target = str(self.query_one("#target-path", Input).value).strip()
+        config = screen_config(self)
+        hash_value = str(self.query_one("#hash-path", Input).value).strip()
+        target_value = str(self.query_one("#target-path", Input).value).strip()
 
-        if not hash_path:
+        if hash_value == "":
             self.show_result(False, "Choose the hash file.")
             return
-        if not target:
+        if target_value == "":
             self.show_result(False, "Choose the file to check.")
             return
 
-        ok, msg = await asyncio.to_thread(rhash_verify_hash, Path(hash_path), Path(target))
+        ok, msg = await asyncio.to_thread(
+            rhash_verify_hash,
+            resolve_path(hash_value),
+            resolve_path(target_value),
+            timeout=config.timeout_sec,
+        )
         self.show_result(ok, msg)
