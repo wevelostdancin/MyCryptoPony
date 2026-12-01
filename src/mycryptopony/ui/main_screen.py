@@ -12,7 +12,7 @@ from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.screen import Screen
 from textual.widgets import Button, Footer, Header, Static
 
-from mycryptopony.commands import check_tools
+from mycryptopony.commands import check_tools, sanitize_control
 
 ACTIONS: tuple[tuple[str, str], ...] = (
     ("Encrypt", "Age: encrypt a file with a passphrase or recipient"),
@@ -75,7 +75,8 @@ class MainScreen(Screen[None]):
                 yield Static("Preview", classes="section-title")
                 yield Static("", id="preview", classes="preview")
                 yield Static("", id="tool_status", classes="status-strip")
-                yield Static("", id="last_result", classes="last-result")
+                # A tool report may carry a filename; never parse it as markup.
+                yield Static("", id="last_result", classes="last-result", markup=False)
         yield Footer()
 
     def on_mount(self) -> None:
@@ -103,8 +104,8 @@ class MainScreen(Screen[None]):
         )
 
     def _refresh_last_result(self) -> None:
-        last_result = getattr(self.app, "last_result", "")
-        summary = last_result.splitlines()[0] if last_result else ""
+        last_result = str(getattr(self.app, "last_result", ""))
+        summary = sanitize_control(last_result.splitlines()[0]) if last_result else ""
         self.query_one("#last_result", Static).update(
             f"Last result: {summary}" if summary else "Last result: none yet"
         )

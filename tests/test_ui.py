@@ -555,3 +555,21 @@ def test_app_survives_inaccessible_config(monkeypatch: pytest.MonkeyPatch) -> No
             assert isinstance(app.screen, MainScreen)
 
     asyncio.run(scenario())
+
+
+def test_last_result_is_rendered_literally() -> None:
+    """A filename in the last result must never become a terminal hyperlink."""
+
+    async def scenario() -> None:
+        app = MyCryptoPonyApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.last_result = 'file [link="https://evil.example"]click[/link]'
+            cast(MainScreen, app.screen)._refresh_last_result()
+            await pilot.pause()
+            widget = app.screen.query_one("#last_result", Static)
+            visual = cast(Content, widget.visual)
+            assert "[link=" in visual.plain
+            assert visual.spans == []
+
+    asyncio.run(scenario())
