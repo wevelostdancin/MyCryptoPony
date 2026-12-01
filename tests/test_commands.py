@@ -15,6 +15,7 @@ from mycryptopony.commands import (
     TOOLS,
     _extract_hex_digest,
     _get_algorithm_from_extension,
+    _report,
     _run_interactive,
     age_decrypt_file,
     age_encrypt_file,
@@ -28,6 +29,13 @@ from mycryptopony.commands import (
     rhash_verify_hash,
     run_cmd,
 )
+
+
+def _existing(tmp_path: Path, name: str, data: bytes = b"x") -> Path:
+    """Create a real input file so the wrappers' pre-flight checks pass."""
+    path = tmp_path / name
+    path.write_bytes(data)
+    return path
 
 
 # ---------------------------------------------------------------------------
@@ -131,28 +139,30 @@ class TestRunCmd:
 # ---------------------------------------------------------------------------
 class TestAgeEncryptFile:
     @patch("mycryptopony.commands.pexpect.spawn")
-    def test_passphrase_success(self, mock_spawn: MagicMock) -> None:
+    def test_passphrase_success(self, mock_spawn: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "test.txt")
         mock_child = MagicMock()
         mock_child.exitstatus = 0
         mock_child.signalstatus = None
         mock_child.before = b""
         mock_spawn.return_value = mock_child
 
-        ok, msg = age_encrypt_file(Path("/tmp/test.txt"), passphrase="secret123")
+        ok, msg = age_encrypt_file(source, passphrase="secret123")
         assert ok is True
         assert "Encrypted" in msg
         assert mock_child.sendline.call_count == 2  # Enter + Confirm
         mock_child.close.assert_called_once()
 
     @patch("mycryptopony.commands.run_cmd")
-    def test_recipient_success(self, mock_run_cmd: MagicMock) -> None:
+    def test_recipient_success(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "test.txt")
         mock_run_cmd.return_value = (0, "", "")
-        ok, msg = age_encrypt_file(Path("/tmp/test.txt"), recipient="age1abc...")
+        ok, msg = age_encrypt_file(source, recipient="age1abc...")
         assert ok is True
         assert "Encrypted" in msg
 
-    def test_no_passphrase_no_recipient(self) -> None:
-        ok, msg = age_encrypt_file(Path("/tmp/test.txt"))
+    def test_no_passphrase_no_recipient(self, tmp_path: Path) -> None:
+        ok, msg = age_encrypt_file(_existing(tmp_path, "test.txt"))
         assert ok is False
         assert "Neither passphrase nor recipient" in msg
 
@@ -162,20 +172,20 @@ class TestAgeEncryptFile:
             "The command was not found or was not executable: age"
         ),
     )
-    def test_age_not_found(self, mock_spawn: MagicMock) -> None:
+    def test_age_not_found(self, mock_spawn: MagicMock, tmp_path: Path) -> None:
         """Regression: pexpect signals a missing binary with ExceptionPexpect."""
-        ok, msg = age_encrypt_file(Path("/tmp/test.txt"), passphrase="secret")
+        ok, msg = age_encrypt_file(_existing(tmp_path, "test.txt"), passphrase="secret")
         assert ok is False
         assert "age not found" in msg
         assert "brew install age" in msg
 
     @patch("mycryptopony.commands.pexpect.spawn")
-    def test_child_closed_on_interaction_error(self, mock_spawn: MagicMock) -> None:
+    def test_child_closed_on_interaction_error(self, mock_spawn: MagicMock, tmp_path: Path) -> None:
         mock_child = MagicMock()
         mock_child.expect.side_effect = pexpect.ExceptionPexpect("prompt not seen")
         mock_spawn.return_value = mock_child
 
-        ok, msg = age_encrypt_file(Path("/tmp/test.txt"), passphrase="secret")
+        ok, msg = age_encrypt_file(_existing(tmp_path, "test.txt"), passphrase="secret")
         assert ok is False
         assert "Interaction error with age" in msg
         mock_child.close.assert_called_once()
@@ -186,27 +196,30 @@ class TestAgeEncryptFile:
 # ---------------------------------------------------------------------------
 class TestAgeDecryptFile:
     @patch("mycryptopony.commands.pexpect.spawn")
-    def test_passphrase_success(self, mock_spawn: MagicMock) -> None:
+    def test_passphrase_success(self, mock_spawn: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "test.txt.age")
         mock_child = MagicMock()
         mock_child.exitstatus = 0
         mock_child.signalstatus = None
         mock_child.before = b""
         mock_spawn.return_value = mock_child
 
-        ok, msg = age_decrypt_file(Path("/tmp/test.txt.age"), passphrase="secret123")
+        ok, msg = age_decrypt_file(source, passphrase="secret123")
         assert ok is True
         assert "Decrypted" in msg
         mock_child.close.assert_called_once()
 
     @patch("mycryptopony.commands.run_cmd")
-    def test_identity_success(self, mock_run_cmd: MagicMock) -> None:
+    def test_identity_success(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "test.txt.age")
+        identity = _existing(tmp_path, "key.txt")
         mock_run_cmd.return_value = (0, "", "")
-        ok, msg = age_decrypt_file(Path("/tmp/test.txt.age"), identity=Path("/tmp/key.txt"))
+        ok, msg = age_decrypt_file(source, identity=identity)
         assert ok is True
         assert "Decrypted" in msg
 
-    def test_no_passphrase_no_identity(self) -> None:
-        ok, msg = age_decrypt_file(Path("/tmp/test.txt.age"))
+    def test_no_passphrase_no_identity(self, tmp_path: Path) -> None:
+        ok, msg = age_decrypt_file(_existing(tmp_path, "test.txt.age"))
         assert ok is False
         assert "Passphrase or identity file required" in msg
 
@@ -216,19 +229,19 @@ class TestAgeDecryptFile:
             "The command was not found or was not executable: age"
         ),
     )
-    def test_age_not_found(self, mock_spawn: MagicMock) -> None:
-        ok, msg = age_decrypt_file(Path("/tmp/test.txt.age"), passphrase="secret")
+    def test_age_not_found(self, mock_spawn: MagicMock, tmp_path: Path) -> None:
+        ok, msg = age_decrypt_file(_existing(tmp_path, "test.txt.age"), passphrase="secret")
         assert ok is False
         assert "age not found" in msg
         assert "brew install age" in msg
 
     @patch("mycryptopony.commands.pexpect.spawn")
-    def test_child_closed_on_interaction_error(self, mock_spawn: MagicMock) -> None:
+    def test_child_closed_on_interaction_error(self, mock_spawn: MagicMock, tmp_path: Path) -> None:
         mock_child = MagicMock()
         mock_child.expect.side_effect = pexpect.ExceptionPexpect("prompt not seen")
         mock_spawn.return_value = mock_child
 
-        ok, _ = age_decrypt_file(Path("/tmp/test.txt.age"), passphrase="secret")
+        ok, _ = age_decrypt_file(_existing(tmp_path, "test.txt.age"), passphrase="secret")
         assert ok is False
         mock_child.close.assert_called_once()
 
@@ -238,7 +251,9 @@ class TestAgeDecryptFile:
 # ---------------------------------------------------------------------------
 class TestMinisignSignFile:
     @patch("mycryptopony.commands.pexpect.spawn")
-    def test_success(self, mock_spawn: MagicMock) -> None:
+    def test_success(self, mock_spawn: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "test.txt")
+        key = _existing(tmp_path, "minisign.key")
         mock_child = MagicMock()
         mock_child.exitstatus = 0
         mock_child.signalstatus = None
@@ -246,7 +261,7 @@ class TestMinisignSignFile:
         mock_spawn.return_value = mock_child
 
         ok, msg = minisign_sign_file(
-            Path("/tmp/test.txt"), sig_path=None, secret_key_path=None, passphrase="mypass"
+            source, sig_path=None, secret_key_path=str(key), passphrase="mypass"
         )
         assert ok is True
         assert "Signature created" in msg
@@ -259,19 +274,23 @@ class TestMinisignSignFile:
             "The command was not found or was not executable: minisign"
         ),
     )
-    def test_minisign_not_found(self, mock_spawn: MagicMock) -> None:
-        ok, msg = minisign_sign_file(Path("/tmp/test.txt"), None, None, "pass")
+    def test_minisign_not_found(self, mock_spawn: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "test.txt")
+        key = _existing(tmp_path, "minisign.key")
+        ok, msg = minisign_sign_file(source, None, str(key), "pass")
         assert ok is False
         assert "minisign not found" in msg
         assert "brew install minisign" in msg
 
     @patch("mycryptopony.commands.pexpect.spawn")
-    def test_child_closed_on_interaction_error(self, mock_spawn: MagicMock) -> None:
+    def test_child_closed_on_interaction_error(self, mock_spawn: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "test.txt")
+        key = _existing(tmp_path, "minisign.key")
         mock_child = MagicMock()
         mock_child.expect.side_effect = pexpect.ExceptionPexpect("prompt not seen")
         mock_spawn.return_value = mock_child
 
-        ok, _ = minisign_sign_file(Path("/tmp/test.txt"), None, None, "pass")
+        ok, _ = minisign_sign_file(source, None, str(key), "pass")
         assert ok is False
         mock_child.close.assert_called_once()
 
@@ -281,20 +300,22 @@ class TestMinisignSignFile:
 # ---------------------------------------------------------------------------
 class TestMinisignVerifyFile:
     @patch("mycryptopony.commands.run_cmd")
-    def test_valid_signature(self, mock_run_cmd: MagicMock) -> None:
+    def test_valid_signature(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "test.txt")
+        sig = _existing(tmp_path, "test.txt.minisig")
+        key = _existing(tmp_path, "minisign.pub")
         mock_run_cmd.return_value = (0, "", "")
-        ok, msg = minisign_verify_file(
-            Path("/tmp/test.txt"), Path("/tmp/test.txt.minisig"), pub_key_path=None
-        )
+        ok, msg = minisign_verify_file(source, sig, pub_key_path=str(key))
         assert ok is True
         assert "valid" in msg
 
     @patch("mycryptopony.commands.run_cmd")
-    def test_invalid_signature(self, mock_run_cmd: MagicMock) -> None:
+    def test_invalid_signature(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "test.txt")
+        sig = _existing(tmp_path, "test.txt.minisig")
+        key = _existing(tmp_path, "pub.key")
         mock_run_cmd.return_value = (1, "", "signature verification failed")
-        ok, msg = minisign_verify_file(
-            Path("/tmp/test.txt"), Path("/tmp/test.txt.minisig"), pub_key_path="/tmp/pub.key"
-        )
+        ok, msg = minisign_verify_file(source, sig, pub_key_path=str(key))
         assert ok is False
         assert "signature verification failed" in msg
 
@@ -325,17 +346,19 @@ class TestMat2CleanFile:
         assert cleaned.is_file()
 
     @patch("mycryptopony.commands.run_cmd")
-    def test_failure(self, mock_run_cmd: MagicMock) -> None:
+    def test_failure(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "weird.xyz")
         mock_run_cmd.return_value = (1, "", "unsupported format")
-        ok, msg = mat2_clean_file(Path("/tmp/weird.xyz"))
+        ok, msg = mat2_clean_file(source)
         assert ok is False
         assert "unsupported format" in msg
 
     @patch("mycryptopony.commands.run_cmd")
     def test_missing_cleaned_file_is_failure(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
         """Regression: a zero exit without the cleaned file is not success."""
+        source = _existing(tmp_path, "photo.jpg")
         mock_run_cmd.return_value = (0, "", "")
-        ok, msg = mat2_clean_file(tmp_path / "photo.jpg")
+        ok, msg = mat2_clean_file(source)
         assert ok is False
         assert "photo.cleaned.jpg" in msg
         assert "not found" in msg.lower()
@@ -346,9 +369,10 @@ class TestMat2CleanFile:
 # ---------------------------------------------------------------------------
 class TestRhashGenerateHash:
     @patch("mycryptopony.commands.run_cmd")
-    def test_success(self, mock_run_cmd: MagicMock) -> None:
+    def test_success(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "doc.pdf")
         mock_run_cmd.return_value = (0, "", "")
-        ok, msg = rhash_generate_hash(Path("/tmp/doc.pdf"), "sha512")
+        ok, msg = rhash_generate_hash(source, "sha512")
         assert ok is True
         assert "doc.pdf.sha512" in msg
 
@@ -358,9 +382,10 @@ class TestRhashGenerateHash:
         assert "-o" in cmd
 
     @patch("mycryptopony.commands.run_cmd")
-    def test_failure(self, mock_run_cmd: MagicMock) -> None:
+    def test_failure(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "doc.pdf")
         mock_run_cmd.return_value = (1, "", "rhash error")
-        ok, msg = rhash_generate_hash(Path("/tmp/doc.pdf"), "blake3")
+        ok, msg = rhash_generate_hash(source, "blake3")
         assert ok is False
         assert "rhash error" in msg
 
@@ -383,10 +408,11 @@ class TestRhashVerifyHash:
         expected_hash = "a" * 128
         hash_file = tmp_path / "file.txt.sha512"
         hash_file.write_text(f"{expected_hash}  file.txt\n")
+        target = _existing(tmp_path, "file.txt")
 
         mock_run_cmd.return_value = (0, f"{expected_hash}  file.txt\n", "")
 
-        ok, msg = rhash_verify_hash(hash_file, tmp_path / "file.txt")
+        ok, msg = rhash_verify_hash(hash_file, target)
         assert ok is True
         assert "matches" in msg
 
@@ -394,10 +420,10 @@ class TestRhashVerifyHash:
     def test_hash_mismatch(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
         hash_file = tmp_path / "file.txt.sha512"
         hash_file.write_text("a" * 128 + "  file.txt\n")
-
+        target = _existing(tmp_path, "file.txt")
         mock_run_cmd.return_value = (0, "b" * 128 + "  file.txt\n", "")
 
-        ok, msg = rhash_verify_hash(hash_file, tmp_path / "file.txt")
+        ok, msg = rhash_verify_hash(hash_file, target)
         assert ok is False
         assert "mismatch" in msg
 
@@ -430,21 +456,26 @@ class TestRhashVerifyHash:
     def test_rhash_failure(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
         hash_file = tmp_path / "file.txt.sha512"
         hash_file.write_text("a" * 128 + "  file.txt\n")
+        target = _existing(tmp_path, "file.txt")
 
         mock_run_cmd.return_value = (1, "", "rhash crashed")
 
-        ok, msg = rhash_verify_hash(hash_file, tmp_path / "file.txt")
+        ok, msg = rhash_verify_hash(hash_file, target)
         assert ok is False
         assert "rhash crashed" in msg
 
     @patch("mycryptopony.commands.run_cmd")
     def test_unreadable_hash_file(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        """Pre-flight: a missing hash file is rejected before rhash runs."""
         hash_file = tmp_path / "nonexistent.sha512"
+        target = _existing(tmp_path, "file.txt")
         mock_run_cmd.return_value = (0, "a" * 128 + "  file.txt\n", "")
 
-        ok, msg = rhash_verify_hash(hash_file, tmp_path / "file.txt")
+        ok, msg = rhash_verify_hash(hash_file, target)
         assert ok is False
-        assert "Could not read hash" in msg
+        assert "Hash file not found" in msg
+        assert "not found" in msg.lower()
+        mock_run_cmd.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -452,23 +483,26 @@ class TestRhashVerifyHash:
 # ---------------------------------------------------------------------------
 class TestCrocSend:
     @patch("mycryptopony.commands.run_cmd")
-    def test_success_with_code(self, mock_run_cmd: MagicMock) -> None:
+    def test_success_with_code(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        payload = _existing(tmp_path, "file.txt")
         mock_run_cmd.return_value = (0, "Code is: puma-moral-builder\n", "Sending...\n")
-        ok, msg = croc_send(Path("/tmp/file.txt"))
+        ok, msg = croc_send(payload)
         assert ok is True
         assert "puma-moral-builder" in msg
 
     @patch("mycryptopony.commands.run_cmd")
-    def test_success_without_code(self, mock_run_cmd: MagicMock) -> None:
+    def test_success_without_code(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        payload = _existing(tmp_path, "file.txt")
         mock_run_cmd.return_value = (0, "Sent.\n", "")
-        ok, msg = croc_send(Path("/tmp/file.txt"))
+        ok, msg = croc_send(payload)
         assert ok is True
         assert "code not found" in msg
 
     @patch("mycryptopony.commands.run_cmd")
-    def test_failure(self, mock_run_cmd: MagicMock) -> None:
+    def test_failure(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        payload = _existing(tmp_path, "file.txt")
         mock_run_cmd.return_value = (1, "", "connection refused")
-        ok, msg = croc_send(Path("/tmp/file.txt"))
+        ok, msg = croc_send(payload)
         assert ok is False
         assert "connection refused" in msg
 
@@ -509,15 +543,15 @@ class TestCrocSafety:
         assert "--overwrite" in mock_run_cmd.call_args[0][0]
 
     @patch("mycryptopony.commands.run_cmd")
-    def test_send_default_does_not_overwrite(self, mock_run_cmd: MagicMock) -> None:
+    def test_send_default_does_not_overwrite(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
         mock_run_cmd.return_value = (0, "Sent.\n", "")
-        assert croc_send(Path("/tmp/file.txt"))[0] is True
+        assert croc_send(_existing(tmp_path, "file.txt"))[0] is True
         assert "--overwrite" not in mock_run_cmd.call_args[0][0]
 
     @patch("mycryptopony.commands.run_cmd")
-    def test_send_overwrite_is_opt_in(self, mock_run_cmd: MagicMock) -> None:
+    def test_send_overwrite_is_opt_in(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
         mock_run_cmd.return_value = (0, "Sent.\n", "")
-        assert croc_send(Path("/tmp/file.txt"), overwrite=True)[0] is True
+        assert croc_send(_existing(tmp_path, "file.txt"), overwrite=True)[0] is True
         assert "--overwrite" in mock_run_cmd.call_args[0][0]
 
     @pytest.mark.parametrize(
@@ -573,10 +607,11 @@ class TestDetailedReports:
         assert "bytes after" in msg and "80" in msg
 
     @patch("mycryptopony.commands.run_cmd")
-    def test_hash_report_includes_digest(self, mock_run_cmd: MagicMock) -> None:
+    def test_hash_report_includes_digest(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "doc.pdf")
         digest = "a" * 128
         mock_run_cmd.return_value = (0, f"{digest}  doc.pdf\n", "")
-        ok, msg = rhash_generate_hash(Path("/tmp/doc.pdf"), "sha512")
+        ok, msg = rhash_generate_hash(source, "sha512")
         assert ok is True
         assert "Algorithm" in msg and digest in msg
 
@@ -587,8 +622,9 @@ class TestDetailedReports:
         expected, computed = "a" * 128, "b" * 128
         hash_file = tmp_path / "file.sha512"
         hash_file.write_text(f"{expected}  file\n")
+        target = _existing(tmp_path, "file")
         mock_run_cmd.return_value = (0, f"{computed}  file\n", "")
-        ok, msg = rhash_verify_hash(hash_file, tmp_path / "file")
+        ok, msg = rhash_verify_hash(hash_file, target)
         assert ok is False
         assert "expected" in msg.lower() and "computed" in msg.lower()
 
@@ -712,3 +748,112 @@ class TestInteractiveHardening:
         assert ok is False
         assert len(msg) <= 300
         assert "\x1b" not in msg
+
+
+# ---------------------------------------------------------------------------
+# Pre-flight validation and report safety
+# ---------------------------------------------------------------------------
+class TestPreFlightAndReports:
+    @patch("mycryptopony.commands.pexpect.spawn")
+    def test_missing_input_is_rejected_before_spawn(
+        self, mock_spawn: MagicMock, tmp_path: Path
+    ) -> None:
+        ok, msg = age_encrypt_file(tmp_path / "absent.txt", passphrase="pw")
+        assert ok is False
+        assert "Input file not found" in msg
+        mock_spawn.assert_not_called()
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_missing_identity_is_rejected(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "msg.age")
+        ok, msg = age_decrypt_file(source, identity=tmp_path / "absent.key")
+        assert ok is False
+        assert "Identity file not found" in msg
+        mock_run_cmd.assert_not_called()
+
+    @patch("mycryptopony.commands.pexpect.spawn")
+    def test_missing_secret_key_is_rejected(self, mock_spawn: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "msg.txt")
+        ok, msg = minisign_sign_file(source, None, str(tmp_path / "absent.key"), "pw")
+        assert ok is False
+        assert "Secret key file not found" in msg
+        mock_spawn.assert_not_called()
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_missing_public_key_is_rejected(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "msg.txt")
+        sig = _existing(tmp_path, "msg.minisig")
+        ok, msg = minisign_verify_file(source, sig, str(tmp_path / "absent.pub"))
+        assert ok is False
+        assert "Public key file not found" in msg
+        mock_run_cmd.assert_not_called()
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_missing_signature_is_rejected(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "msg.txt")
+        key = _existing(tmp_path, "key.pub")
+        ok, msg = minisign_verify_file(source, tmp_path / "absent.minisig", str(key))
+        assert ok is False
+        assert "Signature file not found" in msg
+        mock_run_cmd.assert_not_called()
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_missing_target_is_rejected(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        hash_file = tmp_path / "file.sha512"
+        hash_file.write_text("a" * 128 + "  file\n")
+        ok, msg = rhash_verify_hash(hash_file, tmp_path / "absent.bin")
+        assert ok is False
+        assert "Target file not found" in msg
+        mock_run_cmd.assert_not_called()
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_bad_recipient_is_rejected(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        source = _existing(tmp_path, "msg.txt")
+        ok, msg = age_encrypt_file(source, recipient="--recipient evil")
+        assert ok is False
+        assert "Invalid recipient" in msg
+        assert "age1" in msg and "ssh-" in msg
+        mock_run_cmd.assert_not_called()
+
+    @pytest.mark.parametrize("recipient", ["age1xyz123", "ssh-ed25519 AAAA"])
+    @patch("mycryptopony.commands.run_cmd")
+    def test_supported_recipients_pass_preflight(
+        self, mock_run_cmd: MagicMock, recipient: str, tmp_path: Path
+    ) -> None:
+        source = _existing(tmp_path, "msg.txt")
+        mock_run_cmd.return_value = (0, "", "")
+        assert age_encrypt_file(source, recipient=recipient)[0] is True
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_input_directory_is_not_a_file(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        ok, msg = mat2_clean_file(tmp_path)
+        assert ok is False
+        assert "Input path is not a file" in msg
+        mock_run_cmd.assert_not_called()
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_croc_send_accepts_directory(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        folder = tmp_path / "folder"
+        folder.mkdir()
+        mock_run_cmd.return_value = (0, "Sent.\n", "")
+        assert croc_send(folder)[0] is True
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_croc_send_missing_path_rejected(self, mock_run_cmd: MagicMock, tmp_path: Path) -> None:
+        ok, msg = croc_send(tmp_path / "absent")
+        assert ok is False
+        assert "Input path not found" in msg
+        mock_run_cmd.assert_not_called()
+
+    def test_report_sanitizes_controls_and_keeps_rows_single_line(self) -> None:
+        headline = "\x1b[31mEncrypted\x1b[0m"
+        forged = "/tmp/a\n  tool    evil\nfile"
+        report = _report(headline, [("tool", "age"), ("output", forged)])
+        lines = report.splitlines()
+        assert len(lines) == 3
+        assert lines[0] == "Encrypted"
+        assert "\x1b" not in report
+        assert lines[1].startswith("  tool")
+        assert lines[2].startswith("  output")
+        assert sum(line.startswith("  tool") for line in lines) == 1
+        assert "\\n" in lines[2]

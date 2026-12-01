@@ -6,6 +6,7 @@ commands are built as argument lists and never passed through a shell.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess  # nosec B404
@@ -60,8 +61,33 @@ def _size_label(path: Path) -> str:
 
 
 def _report(headline: str, rows: list[tuple[str, str]]) -> str:
-    """Build a stable, multi-line report shown verbatim in the result panel."""
-    return "\n".join([headline, *(f"  {key:<13} {value}" for key, value in rows)])
+    """Build a stable report; no value may forge an extra labelled row."""
+
+    def one_line(text: str) -> str:
+        return sanitize_control(text).replace("\n", "\\n")
+
+    return "\n".join(
+        [one_line(headline), *(f"  {key:<13} {one_line(value)}" for key, value in rows)]
+    )
+
+
+def _check_file(path: str | Path, label: str) -> str | None:
+    """Pre-flight: the named artifact must exist, be a file and be readable."""
+    resolved = resolve_path(path)
+    if not resolved.exists():
+        return f"{label} file not found: {resolved}"
+    if not resolved.is_file():
+        return f"{label} path is not a file: {resolved}"
+    if not os.access(resolved, os.R_OK):
+        return f"{label} file is not readable: {resolved}"
+    return None
+
+
+def _check_recipient(recipient: str) -> str | None:
+    """Pre-flight: only age and SSH recipient syntax is accepted."""
+    if not (recipient.startswith("age1") or recipient.startswith("ssh-")):
+        return "Invalid recipient: expected an age1... or ssh-... public key"
+    return None
 
 
 class ToolStatus(NamedTuple):
@@ -227,6 +253,15 @@ def age_encrypt_file(
     recipient: str | None = None,
 ) -> tuple[bool, str]:
     """Encrypt a file with age using a passphrase or a recipient key."""
+    if not passphrase and not recipient:
+        return False, "Neither passphrase nor recipient specified"
+    problem = _check_file(input_path, "Input")
+    if problem:
+        return False, problem
+    if recipient:
+        problem = _check_recipient(recipient)
+        if problem:
+            return False, problem
     if output_path is None:
         output_path = input_path.with_suffix(input_path.suffix + ".age")
     started = time.monotonic()
@@ -285,6 +320,15 @@ def age_decrypt_file(
     identity: Path | None = None,
 ) -> tuple[bool, str]:
     """Decrypt an .age file with a passphrase or an identity file."""
+    if not passphrase and not identity:
+        return False, "Passphrase or identity file required"
+    problem = _check_file(input_path, "Input")
+    if problem:
+        return False, problem
+    if identity is not None:
+        problem = _check_file(identity, "Identity")
+        if problem:
+            return False, problem
     if output_path is None:
         output_path = (
             input_path.with_suffix("")
@@ -348,10 +392,16 @@ def minisign_sign_file(  # nosec B107
     passphrase: str = "",
 ) -> tuple[bool, str]:
     """Create a minisign signature, prompting for the secret key passphrase."""
+    problem = _check_file(input_path, "Input")
+    if problem:
+        return False, problem
     if sig_path is None:
         sig_path = input_path.with_suffix(input_path.suffix + ".minisig")
     if not secret_key_path or not secret_key_path.strip():
         secret_key_path = str(Path.home() / ".minisign" / "minisign.key")
+    problem = _check_file(secret_key_path, "Secret key")
+    if problem:
+        return False, problem
 
     started = time.monotonic()
     ok, msg = _run_interactive(
@@ -382,6 +432,14 @@ def minisign_verify_file(
     """Verify a minisign signature against the file and public key."""
     if not pub_key_path or not pub_key_path.strip():
         pub_key_path = str(Path.home() / ".minisign" / "minisign.pub")
+    for path, label in (
+        (input_path, "Input"),
+        (sig_path, "Signature"),
+        (pub_key_path, "Public key"),
+    ):
+        problem = _check_file(path, label)
+        if problem:
+            return False, problem
 
     cmd = ["minisign", "-V", "-x", str(sig_path), "-p", pub_key_path, "-m", str(input_path)]
     code, _, err = run_cmd(cmd)
@@ -400,6 +458,9 @@ def minisign_verify_file(
 
 def mat2_clean_file(input_path: Path) -> tuple[bool, str]:
     """Strip metadata; mat2 writes <stem>.cleaned<suffix> next to the input."""
+    problem = _check_file(input_path, "Input")
+    if problem:
+        return False, problem
     cleaned_path = input_path.with_name(f"{input_path.stem}.cleaned{input_path.suffix}")
     try:
         before = input_path.stat().st_size
@@ -431,6 +492,9 @@ def rhash_generate_hash(input_path: Path, algorithm: str) -> tuple[bool, str]:
     """Write a .sha512 or .blake3 hash file next to the input."""
     if algorithm not in _HASH_ALGORITHMS:
         return False, f"Unsupported hash algorithm: {algorithm} (use sha512 or blake3)"
+    problem = _check_file(input_path, "Input")
+    if problem:
+        return False, problem
 
     output_path = input_path.with_suffix(f"{input_path.suffix}.{algorithm}")
     cmd = ["rhash", f"--{algorithm}", "-o", str(output_path), str(input_path)]
@@ -457,6 +521,13 @@ def rhash_verify_hash(hash_file_path: Path, target_file_path: Path) -> tuple[boo
     algo = _get_algorithm_from_extension(hash_file_path)
     if not algo:
         return False, f"Unsupported hash file extension: {hash_file_path.suffix}"
+    for path, label in (
+        (hash_file_path, "Hash"),
+        (target_file_path, "Target"),
+    ):
+        problem = _check_file(path, label)
+        if problem:
+            return False, problem
 
     cmd = ["rhash", f"--{algo}", str(target_file_path)]
     code, out, err = run_cmd(cmd)
@@ -491,6 +562,13 @@ def rhash_verify_hash(hash_file_path: Path, target_file_path: Path) -> tuple[boo
 
 def croc_send(path: Path, overwrite: bool = False) -> tuple[bool, str]:
     """Send a file or folder; overwriting on the receiver is opt-in."""
+    resolved = resolve_path(path)
+    if not resolved.exists():
+        return False, f"Input path not found: {resolved}"
+    if not (resolved.is_file() or resolved.is_dir()):
+        return False, f"Input path is not a file or directory: {resolved}"
+    if not os.access(resolved, os.R_OK):
+        return False, f"Input path is not readable: {resolved}"
     cmd = ["croc", "--yes"]
     if overwrite:
         cmd.append("--overwrite")
