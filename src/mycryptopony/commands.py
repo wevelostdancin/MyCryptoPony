@@ -473,6 +473,10 @@ def minisign_sign_file(  # nosec B107
         return False, problem
     if sig_path is None:
         sig_path = input_path.with_suffix(input_path.suffix + ".minisig")
+    sig_path = resolve_path(sig_path)
+    problem = _guard_output(sig_path)
+    if problem:
+        return False, problem
     if not secret_key_path or not secret_key_path.strip():
         secret_key_path = str(Path.home() / ".minisign" / "minisign.key")
     secret_key_path = str(resolve_path(secret_key_path))
@@ -490,6 +494,9 @@ def minisign_sign_file(  # nosec B107
         eof_success_file=sig_path,
     )
     if ok:
+        problem = _output_problem(sig_path, "minisign")
+        if problem:
+            return False, problem
         return True, _report(
             f"Signature created: {sig_path}",
             [
@@ -697,7 +704,12 @@ def croc_send(
     combined = out + err
     if code == 0:
         match = re.search(r"Code is:\s*(\S+)", combined)
-        headline = f"Receive code: {match.group(1)}" if match else "Sent (code not found in output)"
+        candidate = sanitize_control(match.group(1), limit=64) if match else ""
+        headline = (
+            f"Receive code: {candidate}"
+            if is_valid_croc_code(candidate)
+            else "Sent (code not found in output)"
+        )
         return True, _report(
             headline,
             [
