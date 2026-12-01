@@ -405,7 +405,7 @@ def test_unseal_verifies_hash_before_writing_output(tmp_path: Path) -> None:
 
     with (
         patch("mycryptopony.seal.age_decrypt_file", side_effect=_decrypt_from(archive_path)),
-        patch("mycryptopony.seal.minisign_verify_file", return_value=(True, "valid")),
+        patch("mycryptopony.seal.minisign_verify_file", return_value=(True, "valid")) as verify,
     ):
         ok, msg = unseal_file(
             bundle,
@@ -418,6 +418,7 @@ def test_unseal_verifies_hash_before_writing_output(tmp_path: Path) -> None:
     assert output.read_bytes() == b"hello"
     assert "signature" in msg.lower() and "sha256" in msg.lower()
     assert str(key.resolve()) in msg
+    assert verify.call_args.args[2] == str(key.resolve())
 
 
 def test_unseal_uses_validated_manifest_for_output_name(tmp_path: Path) -> None:

@@ -104,12 +104,13 @@ def _write_exclusive(dest: Path, source: IO[bytes]) -> None:
     fd = os.open(dest, flags, _FILE_MODE)
     try:
         with os.fdopen(fd, "wb") as target:
+            # fchmod the descriptor: no path-based TOCTOU after creation.
+            os.fchmod(target.fileno(), _FILE_MODE)
             while chunk := source.read(_CHUNK_SIZE):
                 target.write(chunk)
     except BaseException:
         dest.unlink(missing_ok=True)
         raise
-    os.chmod(dest, _FILE_MODE)
 
 
 def _extract_bundle(archive_path: Path, dest: Path) -> tuple[bool, str, dict[str, object] | None]:
