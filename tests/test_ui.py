@@ -4,20 +4,29 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import cast
 
 import pytest
+from textual.containers import Vertical
+from textual.content import Content
 from textual.widget import Widget
-from textual.widgets import Input, Static
+from textual.widgets import Button, Input, Static
 
 from mycryptopony.app import MyCryptoPonyApp
-from mycryptopony.commands import TOOLS, ToolStatus
+from mycryptopony.commands import TOOLS, ToolStatus, sanitize_control
 from mycryptopony.config import Config
+from mycryptopony.inventory import InventoryRecord
 from mycryptopony.ui.base import BaseFormScreen, ProgressPanel, ResultPanel
 from mycryptopony.ui.doctor_screen import DoctorScreen
 from mycryptopony.ui.main_screen import ACTIONS, MainScreen
 from mycryptopony.ui.seal import SealScreen, UnsealScreen
 
 REPORT = "age: ready\nmat2: missing - brew install mat2\n"
+
+
+def _literal(panel: Static) -> Content:
+    """Expose the Visual as Content so plain text and spans can be asserted."""
+    return cast(Content, panel.visual)
 
 
 @pytest.fixture(autouse=True)
@@ -213,5 +222,289 @@ def test_form_result_is_persistent_and_reaches_main_screen() -> None:
             await pilot.pause()
             assert isinstance(app.screen, MainScreen)
             assert "file is required" in str(app.screen.query_one("#last_result", Static).content)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "[red]x[/] [link=https://example.com]y[/link] [/]",
+        "before\x1b[31mRED\x1b[0m after\x07",
+    ],
+)
+def test_result_panel_renders_literal_text(raw: str) -> None:
+    """Markup brackets and terminal escapes stay visible as plain text."""
+    expected = sanitize_control(raw)
+
+    async def scenario() -> None:
+        app = MyCryptoPonyApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.push_screen(BaseFormScreen())
+            await pilot.pause()
+            panel = app.screen.query_one("#result", ResultPanel)
+            panel.set_result(True, raw)
+            await pilot.pause()
+            assert _literal(panel).plain == expected
+            assert _literal(panel).plain == panel.message
+            assert _literal(panel).spans == []
+
+    asyncio.run(scenario())
+
+
+def test_progress_panel_renders_literal_text() -> None:
+    """The live status uses the same literal, sanitized rendering path."""
+    raw = "[red]working[/] \x1b[31mRED\x1b[0m"
+
+    async def scenario() -> None:
+        app = MyCryptoPonyApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.push_screen(BaseFormScreen())
+            await pilot.pause()
+            panel = app.screen.query_one("#progress", ProgressPanel)
+            panel.start(raw)
+            await pilot.pause()
+            assert "[red]" in _literal(panel).plain
+            assert "\x1b" not in _literal(panel).plain
+            assert _literal(panel).spans == []
+            panel.stop()
+            await pilot.pause()
+
+    asyncio.run(scenario())
+
+
+def test_show_result_sanitizes_and_notifies_without_markup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Notifications carry the sanitized text and disable Textual markup."""
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    def capture(self: BaseFormScreen, message: str, **kwargs: object) -> None:
+        calls.append((message, kwargs))
+
+    monkeypatch.setattr(BaseFormScreen, "notify", capture)
+    raw = "[red]bad[/] \x1b[31mvalue\x1b[0m"
+
+    class ProbeScreen(BaseFormScreen):
+        title = "Probe"
+
+    async def scenario() -> None:
+        app = MyCryptoPonyApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.push_screen(ProbeScreen())
+            await pilot.pause()
+            cast(BaseFormScreen, app.screen).show_result(False, raw)
+            await pilot.pause()
+            assert calls == [
+                (sanitize_control(raw), {"title": "Failed", "severity": "error", "markup": False})
+            ]
+            assert app.last_result == sanitize_control(raw)
+            assert app.screen.query_one("#result", ResultPanel).message == sanitize_control(raw)
+
+    asyncio.run(scenario())
+
+
+def test_back_is_refused_while_busy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Escape explains the busy state instead of dropping a running operation."""
+    notices: list[str] = []
+
+    def capture(self: BaseFormScreen, message: str, **kwargs: object) -> None:
+        notices.append(message)
+
+    monkeypatch.setattr(BaseFormScreen, "notify", capture)
+    gate = asyncio.Event()
+
+    class BusyProbe(BaseFormScreen):
+        title = "Busy"
+
+        async def on_submit(self) -> None:
+            await gate.wait()
+            self.show_result(True, "done")
+
+    async def scenario() -> None:
+        app = MyCryptoPonyApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.push_screen(BusyProbe())
+            await pilot.pause()
+            screen = cast(BaseFormScreen, app.screen)
+            # pilot.press waits for the action to finish, so start it in the background.
+            running = asyncio.create_task(screen.action_submit())
+            await pilot.pause()
+            assert screen.query_one("#submit", Button).disabled is True
+            assert screen.query_one("#back", Button).disabled is True
+
+            await pilot.press("escape")
+            await pilot.pause()
+            assert app.screen is screen
+            assert "An operation is running; wait for it to finish" in notices
+
+            gate.set()
+            await running
+            await pilot.pause()
+            assert screen.query_one("#submit", Button).disabled is False
+            assert screen.query_one("#back", Button).disabled is False
+            await pilot.press("escape")
+            await pilot.pause()
+            assert isinstance(app.screen, MainScreen)
+
+    asyncio.run(scenario())
+
+
+def test_enter_in_input_submits_form() -> None:
+    """Enter on a focused field runs the same submit path as Ctrl+S."""
+    submitted: list[str] = []
+
+    class EnterProbe(BaseFormScreen):
+        title = "Enter"
+
+        def create_form(self) -> Widget:
+            return Input(id="name")
+
+        async def on_submit(self) -> None:
+            submitted.append("yes")
+            self.show_result(True, "entered")
+
+    async def scenario() -> None:
+        app = MyCryptoPonyApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.push_screen(EnterProbe())
+            await pilot.pause()
+            field = app.screen.query_one("#name", Input)
+            assert field.has_focus
+            await pilot.press("enter")
+            await pilot.pause()
+            assert submitted == ["yes"]
+            assert app.last_result == "entered"
+
+    asyncio.run(scenario())
+
+
+def test_initial_focus_id_overrides_first_input() -> None:
+    """Screens may name the field that should receive focus on mount."""
+
+    class FocusProbe(BaseFormScreen):
+        initial_focus_id = "second"
+
+        def create_form(self) -> Widget:
+            return Vertical(Input(id="first"), Input(id="second"))
+
+    async def scenario() -> None:
+        app = MyCryptoPonyApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.push_screen(FocusProbe())
+            await pilot.pause()
+            assert app.screen.query_one("#second", Input).has_focus
+            assert not app.screen.query_one("#first", Input).has_focus
+
+    asyncio.run(scenario())
+
+
+def test_password_inputs_are_cleared_after_submit() -> None:
+    """Secrets stay in memory only for the duration of the operation."""
+
+    class SecretProbe(BaseFormScreen):
+        title = "Secret"
+
+        def create_form(self) -> Widget:
+            return Vertical(Input(id="secret", password=True), Input(id="plain"))
+
+        async def on_submit(self) -> None:
+            self.show_result(True, "ok")
+
+    async def scenario() -> None:
+        app = MyCryptoPonyApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.push_screen(SecretProbe())
+            await pilot.pause()
+            app.screen.query_one("#secret", Input).value = "pw"
+            app.screen.query_one("#plain", Input).value = "visible"
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            assert app.screen.query_one("#secret", Input).value == ""
+            assert app.screen.query_one("#plain", Input).value == "visible"
+
+    asyncio.run(scenario())
+
+
+def test_submit_exception_becomes_sanitized_failure() -> None:
+    """A crashing operation reports a failed result instead of escaping."""
+
+    class BoomProbe(BaseFormScreen):
+        title = "Boom"
+
+        async def on_submit(self) -> None:
+            raise ValueError("bad \x1b[31mvalue")
+
+    async def scenario() -> None:
+        app = MyCryptoPonyApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.push_screen(BoomProbe())
+            await pilot.pause()
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            assert app.last_result == "Operation failed: bad value"
+            assert app.screen.query_one("#result", ResultPanel).has_class("error")
+
+    asyncio.run(scenario())
+
+
+def test_failed_result_is_recorded_in_inventory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Failures reach the same inventory index as successes, with status=failed."""
+    records: list[InventoryRecord] = []
+    monkeypatch.setattr("mycryptopony.ui.base.append_record", records.append)
+
+    class FailProbe(BaseFormScreen):
+        title = "FailProbe"
+
+        async def on_submit(self) -> None:
+            self.show_result(False, "file is required")
+
+    async def scenario() -> None:
+        app = MyCryptoPonyApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.push_screen(FailProbe())
+            await pilot.pause()
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            assert len(records) == 1
+            record = records[0]
+            assert record.status == "failed"
+            assert record.operation == "FailProbe"
+            assert record.headline == "file is required"
+
+    asyncio.run(scenario())
+
+
+def test_show_result_after_pop_does_not_raise(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A late result updates app state and inventory even after its screen is gone."""
+    records: list[InventoryRecord] = []
+    monkeypatch.setattr("mycryptopony.ui.base.append_record", records.append)
+    raw = "[red]late[/] \x1b[31mok"
+
+    class LateProbe(BaseFormScreen):
+        title = "Late"
+
+    async def scenario() -> None:
+        app = MyCryptoPonyApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.push_screen(LateProbe())
+            await pilot.pause()
+            screen = cast(BaseFormScreen, app.screen)
+            app.pop_screen()
+            await pilot.pause()
+            screen.show_result(True, raw)
+            await pilot.pause()
+            assert app.last_result == sanitize_control(raw)
+            assert len(records) == 1
+            assert records[0].status == "ok"
+            assert isinstance(app.screen, MainScreen)
 
     asyncio.run(scenario())
