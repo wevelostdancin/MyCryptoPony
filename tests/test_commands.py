@@ -545,3 +545,56 @@ class TestCrocSafety:
         mock_run_cmd.return_value = (0, "File received.\n", "")
         assert croc_receive(code)[0] is True
         assert code in mock_run_cmd.call_args[0][0]
+
+
+# ---------------------------------------------------------------------------
+# Human-readable detailed reports
+# ---------------------------------------------------------------------------
+class TestDetailedReports:
+    @patch("mycryptopony.commands.run_cmd")
+    def test_mat2_report_includes_before_and_after_sizes(
+        self, mock_run_cmd: MagicMock, tmp_path: Path
+    ) -> None:
+        source = tmp_path / "photo.jpg"
+        source.write_bytes(b"x" * 100)
+
+        def fake_mat2(cmd: list[str]) -> tuple[int, str, str]:
+            (tmp_path / "photo.cleaned.jpg").write_bytes(b"y" * 80)
+            return 0, "", ""
+
+        mock_run_cmd.side_effect = fake_mat2
+        ok, msg = mat2_clean_file(source)
+        assert ok is True
+        assert "bytes before" in msg and "100" in msg
+        assert "bytes after" in msg and "80" in msg
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_hash_report_includes_digest(self, mock_run_cmd: MagicMock) -> None:
+        digest = "a" * 128
+        mock_run_cmd.return_value = (0, f"{digest}  doc.pdf\n", "")
+        ok, msg = rhash_generate_hash(Path("/tmp/doc.pdf"), "sha512")
+        assert ok is True
+        assert "Algorithm" in msg and digest in msg
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_verify_report_shows_expected_and_computed(
+        self, mock_run_cmd: MagicMock, tmp_path: Path
+    ) -> None:
+        expected, computed = "a" * 128, "b" * 128
+        hash_file = tmp_path / "file.sha512"
+        hash_file.write_text(f"{expected}  file\n")
+        mock_run_cmd.return_value = (0, f"{computed}  file\n", "")
+        ok, msg = rhash_verify_hash(hash_file, tmp_path / "file")
+        assert ok is False
+        assert "expected" in msg.lower() and "computed" in msg.lower()
+
+    @patch("mycryptopony.commands.run_cmd")
+    def test_croc_send_report_includes_code_and_size(
+        self, mock_run_cmd: MagicMock, tmp_path: Path
+    ) -> None:
+        payload = tmp_path / "file.txt"
+        payload.write_bytes(b"hello")
+        mock_run_cmd.return_value = (0, "Code is: puma-moral-builder\n", "")
+        ok, msg = croc_send(payload)
+        assert ok is True
+        assert "puma-moral-builder" in msg and "bytes" in msg

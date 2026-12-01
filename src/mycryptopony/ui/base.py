@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Protocol, cast
 
@@ -58,11 +59,73 @@ class ResultPanel(Static):
         self.set_class(not ok, "error")
 
 
+class ProgressPanel(Static):
+    """Indeterminate live status: animated spinner, operation label and elapsed time."""
+
+    DEFAULT_CSS = """
+    ProgressPanel {
+        height: auto;
+        min-height: 2;
+        padding: 0 1;
+        background: $surface;
+        color: $accent;
+    }
+    ProgressPanel.hidden {
+        display: none;
+    }
+    """
+
+    FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+    def __init__(self) -> None:
+        super().__init__("", id="progress", classes="hidden")
+        self.message: str = ""
+        self.active: bool = False
+        self._label: str = ""
+        self._started: float = 0.0
+        self._frame: int = 0
+        self._timer: object | None = None
+
+    def start(self, label: str) -> None:
+        """Show a live status for a long-running operation."""
+        self.active = True
+        self._label = label
+        self._started = time.monotonic()
+        self._frame = 0
+        self.remove_class("hidden")
+        self._render_status()
+        self._timer = self.set_timer(0.2, self._tick)
+
+    def _tick(self) -> None:
+        if not self.active:
+            return
+        self._frame += 1
+        self._render_status()
+        self._timer = self.set_timer(0.2, self._tick)
+
+    def _render_status(self) -> None:
+        spinner = self.FRAMES[self._frame % len(self.FRAMES)]
+        elapsed = time.monotonic() - self._started
+        self.message = f"{spinner}  {self._label}  -  {elapsed:.1f}s"
+        self.update(self.message)
+
+    def stop(self) -> None:
+        """Hide the status and cancel its timer."""
+        self.active = False
+        if self._timer is not None:
+            self._timer.stop()  # type: ignore[attr-defined]
+            self._timer = None
+        self.add_class("hidden")
+        self.message = ""
+        self.update("")
+
+
 class BaseFormScreen(Screen[None]):
     """Common layout and feedback for the nine operation screens."""
 
     title: str = ""
     subtitle: str = ""
+    _busy: bool = False
 
     BINDINGS = [
         ("ctrl+s", "submit", "Submit"),
@@ -78,6 +141,7 @@ class BaseFormScreen(Screen[None]):
             Static(title, id="form_title", classes="form-title"),
             Static(subtitle, id="form_subtitle", classes="form-subtitle"),
             ScrollableContainer(self.create_form(), id="form_container"),
+            ProgressPanel(),
             ResultPanel(id="result"),
             Horizontal(
                 Button("Submit", id="submit", classes="primary-action"),
@@ -97,6 +161,7 @@ class BaseFormScreen(Screen[None]):
 
     def show_result(self, ok: bool, message: str) -> None:
         """Keep the outcome on screen, on the main screen and in a notification."""
+        self.query_one("#progress", ProgressPanel).stop()
         self.query_one("#result", ResultPanel).set_result(ok, message)
         cast(CockpitApp, self.app).last_result = message
         self.notify(
@@ -105,12 +170,28 @@ class BaseFormScreen(Screen[None]):
             severity="information" if ok else "error",
         )
 
+    async def _run_submit(self) -> None:
+        """Run an operation once, showing live progress until it finishes."""
+        if self._busy:
+            return
+        self._busy = True
+        submit = self.query_one("#submit", Button)
+        submit.disabled = True
+        progress = self.query_one("#progress", ProgressPanel)
+        progress.start(f"Running {type(self).title or 'operation'}")
+        try:
+            await self.on_submit()
+        finally:
+            progress.stop()
+            submit.disabled = False
+            self._busy = False
+
     @on(Button.Pressed, "#submit")
     async def _submit_pressed(self) -> None:
-        await self.on_submit()
+        await self._run_submit()
 
     async def action_submit(self) -> None:
-        await self.on_submit()
+        await self._run_submit()
 
     @on(Button.Pressed, "#back")
     def _back_pressed(self) -> None:

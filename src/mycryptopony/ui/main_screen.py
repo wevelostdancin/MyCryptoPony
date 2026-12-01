@@ -94,8 +94,9 @@ class MainScreen(Screen[None]):
 
     def _refresh_last_result(self) -> None:
         last_result = getattr(self.app, "last_result", "")
+        summary = last_result.splitlines()[0] if last_result else ""
         self.query_one("#last_result", Static).update(
-            f"Last result: {last_result}" if last_result else "Last result: none yet"
+            f"Last result: {summary}" if summary else "Last result: none yet"
         )
 
     def open_action(self, index: int) -> None:

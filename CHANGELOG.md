@@ -10,6 +10,7 @@ All notable changes to this project are documented here. Format follows [Keep a 
 - `--doctor` report for tool availability and install hints.
 - JSON configuration for key paths, hash algorithm, timeout, start directory and croc overwrite policy.
 - Keyboard-first Textual interface with tool status, preview panel, labelled forms and persistent result panel.
+- Human-readable per-operation reports (paths, sizes, digests, croc codes, durations) and a live spinner with elapsed time while a command runs.
 - Issue/PR templates, contributing, security and code-of-conduct policies.
 
 ### Changed

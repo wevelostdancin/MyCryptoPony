@@ -27,7 +27,8 @@ This is a personal tool for macOS. It does not implement cryptography itself —
 - Nine actions behind a single menu: Encrypt, Decrypt, Sign, Verify, Hash Gen, Hash Verify, Clean, Send, Receive.
 - Always-visible tool status and a `doctor` report that tells you exactly what to install.
 - Keyboard-first: digits `1`–`9` open actions, `d` opens doctor, `q` quits, `Esc` goes back.
-- Labelled forms with a persistent result panel; passphrases never appear in process arguments.
+- Labelled forms with a live progress indicator (spinner and elapsed time) and a persistent, human-readable report after each operation — paths, sizes, digests, croc codes and durations where applicable.
+- Passphrases never appear in process arguments.
 - Safe defaults: received files are not silently overwritten, and cleaning never touches the original.
 - Small JSON config for key paths, default hash algorithm, timeout and croc overwrite policy.
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess  # nosec B404
+import time
 from pathlib import Path
 from typing import NamedTuple
 
@@ -19,6 +20,22 @@ TOOLS = ("age", "minisign", "mat2", "rhash", "croc")
 
 _HASH_ALGORITHMS = frozenset({"sha512", "blake3"})
 _CROC_CODE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{1,62}[A-Za-z0-9]")
+
+
+def _size_label(path: Path) -> str:
+    """Human-readable file size, with the exact byte count always present."""
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return "size unknown"
+    if size < 1000:
+        return f"{size} bytes"
+    return f"{size} bytes ({size / 1_048_576:.2f} MiB)"
+
+
+def _report(headline: str, rows: list[tuple[str, str]]) -> str:
+    """Build a stable, multi-line report shown verbatim in the result panel."""
+    return "\n".join([headline, *(f"  {key:<13} {value}" for key, value in rows)])
 
 
 class ToolStatus(NamedTuple):
@@ -115,14 +132,27 @@ def age_encrypt_file(
     """Encrypt a file with age using a passphrase or a recipient key."""
     if output_path is None:
         output_path = input_path.with_suffix(input_path.suffix + ".age")
+    started = time.monotonic()
 
     if passphrase:
-        return _run_interactive(
+        ok, msg = _run_interactive(
             "age",
             ["--encrypt", "-p", "--output", str(output_path), str(input_path)],
             [("Enter passphrase", passphrase), ("Confirm passphrase", passphrase)],
             f"Encrypted: {output_path}",
         )
+        if ok:
+            return True, _report(
+                f"Encrypted: {output_path}",
+                [
+                    ("tool", "age"),
+                    ("method", "passphrase"),
+                    ("input", f"{input_path} - {_size_label(input_path)}"),
+                    ("output", f"{output_path} - {_size_label(output_path)}"),
+                    ("duration", f"{time.monotonic() - started:.2f} s"),
+                ],
+            )
+        return False, msg
 
     if recipient:
         cmd = [
@@ -136,7 +166,16 @@ def age_encrypt_file(
         ]
         code, _, err = run_cmd(cmd)
         if code == 0:
-            return True, f"Encrypted: {output_path}"
+            return True, _report(
+                f"Encrypted: {output_path}",
+                [
+                    ("tool", "age"),
+                    ("method", "recipient key"),
+                    ("input", f"{input_path} - {_size_label(input_path)}"),
+                    ("output", f"{output_path} - {_size_label(output_path)}"),
+                    ("duration", f"{time.monotonic() - started:.2f} s"),
+                ],
+            )
         return False, err
 
     return False, "Neither passphrase nor recipient specified"
@@ -156,13 +195,26 @@ def age_decrypt_file(
             else input_path.with_suffix(input_path.suffix + ".dec")
         )
 
+    started = time.monotonic()
     if passphrase:
-        return _run_interactive(
+        ok, msg = _run_interactive(
             "age",
             ["--decrypt", "--output", str(output_path), str(input_path)],
             [("Enter passphrase", passphrase)],
             f"Decrypted: {output_path}",
         )
+        if ok:
+            return True, _report(
+                f"Decrypted: {output_path}",
+                [
+                    ("tool", "age"),
+                    ("method", "passphrase"),
+                    ("input", f"{input_path} - {_size_label(input_path)}"),
+                    ("output", f"{output_path} - {_size_label(output_path)}"),
+                    ("duration", f"{time.monotonic() - started:.2f} s"),
+                ],
+            )
+        return False, msg
 
     if identity:
         cmd = [
@@ -176,7 +228,16 @@ def age_decrypt_file(
         ]
         code, _, err = run_cmd(cmd)
         if code == 0:
-            return True, f"Decrypted: {output_path}"
+            return True, _report(
+                f"Decrypted: {output_path}",
+                [
+                    ("tool", "age"),
+                    ("method", "identity file"),
+                    ("input", f"{input_path} - {_size_label(input_path)}"),
+                    ("output", f"{output_path} - {_size_label(output_path)}"),
+                    ("duration", f"{time.monotonic() - started:.2f} s"),
+                ],
+            )
         return False, err
 
     return False, "Passphrase or identity file required"
@@ -195,12 +256,25 @@ def minisign_sign_file(  # nosec B107
     if not secret_key_path or not secret_key_path.strip():
         secret_key_path = str(Path.home() / ".minisign" / "minisign.key")
 
-    return _run_interactive(
+    started = time.monotonic()
+    ok, msg = _run_interactive(
         "minisign",
         ["-S", "-x", str(sig_path), "-s", secret_key_path, "-m", str(input_path)],
         [(r"[Pp]assword:", passphrase)],
         f"Signature created: {sig_path}",
     )
+    if ok:
+        return True, _report(
+            f"Signature created: {sig_path}",
+            [
+                ("tool", "minisign"),
+                ("file", f"{input_path} - {_size_label(input_path)}"),
+                ("signature", f"{sig_path} - {_size_label(sig_path)}"),
+                ("secret key", secret_key_path),
+                ("duration", f"{time.monotonic() - started:.2f} s"),
+            ],
+        )
+    return False, msg
 
 
 def minisign_verify_file(
@@ -215,19 +289,45 @@ def minisign_verify_file(
     cmd = ["minisign", "-V", "-x", str(sig_path), "-p", pub_key_path, "-m", str(input_path)]
     code, _, err = run_cmd(cmd)
     if code == 0:
-        return True, "Signature is valid"
+        return True, _report(
+            "Signature is valid",
+            [
+                ("tool", "minisign"),
+                ("file", f"{input_path} - {_size_label(input_path)}"),
+                ("signature", str(sig_path)),
+                ("public key", pub_key_path),
+            ],
+        )
     return False, err or "Signature verification failed"
 
 
 def mat2_clean_file(input_path: Path) -> tuple[bool, str]:
     """Strip metadata; mat2 writes <stem>.cleaned<suffix> next to the input."""
     cleaned_path = input_path.with_name(f"{input_path.stem}.cleaned{input_path.suffix}")
-    code, _, err = run_cmd(["mat2", str(input_path)])
+    try:
+        before = input_path.stat().st_size
+    except OSError:
+        before = None
+    started = time.monotonic()
+    code, out, err = run_cmd(["mat2", str(input_path)])
     if code != 0:
         return False, err or "Failed to clean metadata"
     if not cleaned_path.is_file():
         return False, f"Cleaned file not found: {cleaned_path}"
-    return True, f"Metadata cleaned. Created: {cleaned_path}"
+    after = cleaned_path.stat().st_size
+    notes = [line.strip() for line in (out + err).splitlines() if line.strip()]
+    return True, _report(
+        f"Metadata cleaned. Created: {cleaned_path}",
+        [
+            ("tool", "mat2"),
+            ("input", str(input_path)),
+            ("output", str(cleaned_path)),
+            ("bytes before", str(before) if before is not None else "unknown"),
+            ("bytes after", str(after)),
+            ("duration", f"{time.monotonic() - started:.2f} s"),
+            ("tool output", " | ".join(notes[:4]) if notes else "no details reported by mat2"),
+        ],
+    )
 
 
 def rhash_generate_hash(input_path: Path, algorithm: str) -> tuple[bool, str]:
@@ -237,9 +337,21 @@ def rhash_generate_hash(input_path: Path, algorithm: str) -> tuple[bool, str]:
 
     output_path = input_path.with_suffix(f"{input_path.suffix}.{algorithm}")
     cmd = ["rhash", f"--{algorithm}", "-o", str(output_path), str(input_path)]
-    code, _, err = run_cmd(cmd)
+    started = time.monotonic()
+    code, out, err = run_cmd(cmd)
     if code == 0:
-        return True, f"Hash generated and saved to: {output_path}"
+        digest = _extract_hex_digest(out) or "digest written to hash file"
+        return True, _report(
+            f"Hash generated and saved to: {output_path}",
+            [
+                ("tool", "rhash"),
+                ("Algorithm", algorithm),
+                ("input", f"{input_path} - {_size_label(input_path)}"),
+                ("hash file", str(output_path)),
+                ("digest", digest),
+                ("duration", f"{time.monotonic() - started:.2f} s"),
+            ],
+        )
     return False, err or "Failed to generate hash"
 
 
@@ -267,9 +379,17 @@ def rhash_verify_hash(hash_file_path: Path, target_file_path: Path) -> tuple[boo
     if not expected_hash:
         return False, f"Could not read hash from {hash_file_path}"
 
+    rows = [
+        ("tool", "rhash"),
+        ("Algorithm", algo),
+        ("target", f"{target_file_path} - {_size_label(target_file_path)}"),
+        ("hash file", str(hash_file_path)),
+        ("expected", expected_hash),
+        ("computed", computed_hash),
+    ]
     if computed_hash == expected_hash:
-        return True, "Hash matches successfully"
-    return False, "Hash mismatch: file does not match the recorded hash"
+        return True, _report("Hash matches successfully", rows)
+    return False, _report("Hash mismatch: file does not match the recorded hash", rows)
 
 
 def croc_send(path: Path, overwrite: bool = False) -> tuple[bool, str]:
@@ -279,13 +399,21 @@ def croc_send(path: Path, overwrite: bool = False) -> tuple[bool, str]:
         cmd.append("--overwrite")
     cmd.extend(["send", str(path)])
 
+    started = time.monotonic()
     code, out, err = run_cmd(cmd)
     combined = out + err
     if code == 0:
         match = re.search(r"Code is:\s*(\S+)", combined)
-        if match:
-            return True, f"Receive code: {match.group(1)}"
-        return True, "Sent (code not found in output)"
+        headline = f"Receive code: {match.group(1)}" if match else "Sent (code not found in output)"
+        return True, _report(
+            headline,
+            [
+                ("tool", "croc"),
+                ("item", f"{path} - {_size_label(path)}"),
+                ("overwrite", "allowed on receiver" if overwrite else "not allowed"),
+                ("duration", f"{time.monotonic() - started:.2f} s"),
+            ],
+        )
     return False, err
 
 
@@ -299,9 +427,18 @@ def croc_receive(code: str, overwrite: bool = False) -> tuple[bool, str]:
         cmd.append("--overwrite")
     cmd.append(code)
 
+    started = time.monotonic()
     result, _, err = run_cmd(cmd)
     if result == 0:
-        return True, "Received successfully"
+        return True, _report(
+            "Received successfully",
+            [
+                ("tool", "croc"),
+                ("code", code),
+                ("overwrite", "allowed" if overwrite else "not allowed"),
+                ("duration", f"{time.monotonic() - started:.2f} s"),
+            ],
+        )
     return False, err
 
 

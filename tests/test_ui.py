@@ -12,7 +12,7 @@ from textual.widgets import Static
 from mycryptopony.app import MyCryptoPonyApp
 from mycryptopony.commands import TOOLS, ToolStatus
 from mycryptopony.config import Config
-from mycryptopony.ui.base import BaseFormScreen, ResultPanel
+from mycryptopony.ui.base import BaseFormScreen, ProgressPanel, ResultPanel
 from mycryptopony.ui.doctor_screen import DoctorScreen
 from mycryptopony.ui.main_screen import ACTIONS, MainScreen
 
@@ -99,6 +99,38 @@ def test_doctor_opens_and_closes() -> None:
             await pilot.press("escape")
             await pilot.pause()
             assert isinstance(app.screen, MainScreen)
+
+    asyncio.run(scenario())
+
+
+def test_submit_shows_live_progress_then_result() -> None:
+    """A running operation shows a live status panel and clears it on completion."""
+
+    observed: list[tuple[bool, str]] = []
+
+    class SlowProbe(BaseFormScreen):
+        title = "Slow"
+
+        async def on_submit(self) -> None:
+            panel = self.query_one("#progress", ProgressPanel)
+            observed.append((not panel.has_class("hidden"), panel.message))
+            await asyncio.sleep(0.35)
+            observed.append((not panel.has_class("hidden"), panel.message))
+            self.show_result(True, "finished")
+
+    async def scenario() -> None:
+        app = MyCryptoPonyApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.push_screen(SlowProbe())
+            await pilot.pause()
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            assert observed[0][0] is True
+            assert "Slow" in observed[0][1]
+            assert observed[1][1] != observed[0][1]  # spinner/time keep updating
+            assert app.screen.query_one("#result", ResultPanel).message == "finished"
+            assert app.screen.query_one("#progress", ProgressPanel).has_class("hidden")
 
     asyncio.run(scenario())
 
