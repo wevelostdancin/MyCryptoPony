@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 
 from textual.containers import Vertical
 from textual.widget import Widget
 from textual.widgets import Input, Static
 
-from mycryptopony.commands import mat2_clean_file
-from mycryptopony.ui.base import BaseFormScreen, PathInput
+from mycryptopony.commands import mat2_clean_file, resolve_path
+from mycryptopony.ui.base import BaseFormScreen, PathInput, screen_config
 
 
 class CleanScreen(BaseFormScreen):
@@ -18,6 +17,7 @@ class CleanScreen(BaseFormScreen):
 
     title = "Clean"
     subtitle = "Create a metadata-free copy of a file."
+    initial_focus_id = "#input-path"
 
     def create_form(self) -> Widget:
         return Vertical(
@@ -36,11 +36,14 @@ class CleanScreen(BaseFormScreen):
         self.query_one("#input-path").focus()
 
     async def on_submit(self) -> None:
-        path = str(self.query_one("#input-path", Input).value).strip()
+        config = screen_config(self)
+        path_value = str(self.query_one("#input-path", Input).value).strip()
 
-        if not path:
+        if path_value == "":
             self.show_result(False, "Choose a file to clean.")
             return
 
-        ok, msg = await asyncio.to_thread(mat2_clean_file, Path(path))
+        ok, msg = await asyncio.to_thread(
+            mat2_clean_file, resolve_path(path_value), timeout=config.timeout_sec
+        )
         self.show_result(ok, msg)

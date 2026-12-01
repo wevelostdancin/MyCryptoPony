@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 
 from textual.containers import Vertical
 from textual.widget import Widget
 from textual.widgets import Input, Label
 
-from mycryptopony.commands import minisign_sign_file, minisign_verify_file
+from mycryptopony.commands import minisign_sign_file, minisign_verify_file, resolve_path
 from mycryptopony.config import load_config
-from mycryptopony.ui.base import BaseFormScreen, PathInput
+from mycryptopony.ui.base import BaseFormScreen, PathInput, screen_config
 
 
 def _field(label: str, widget: Widget) -> Vertical:
@@ -24,6 +23,7 @@ class SignScreen(BaseFormScreen):
 
     title = "Sign"
     subtitle = "Create a minisign signature with your secret key."
+    initial_focus_id = "#input-path"
 
     def create_form(self) -> Widget:
         default_key = load_config().default_secret_key
@@ -51,26 +51,28 @@ class SignScreen(BaseFormScreen):
         self.query_one("#input-path").focus()
 
     async def on_submit(self) -> None:
-        file_path = str(self.query_one("#input-path", Input).value).strip()
-        sig_path = str(self.query_one("#signature-path", Input).value).strip()
-        secret = (
+        config = screen_config(self)
+        file_value = str(self.query_one("#input-path", Input).value).strip()
+        sig_value = str(self.query_one("#signature-path", Input).value).strip()
+        secret_value = (
             self.query_one("#secret-key", Input).value.strip() or load_config().default_secret_key
         )
-        passphrase = self.query_one("#passphrase", Input).value.strip()
+        passphrase = self.query_one("#passphrase", Input).value
 
-        if not file_path:
+        if file_value == "":
             self.show_result(False, "Choose a file to sign.")
             return
-        if not passphrase:
+        if passphrase == "":
             self.show_result(False, "Enter the secret key passphrase.")
             return
 
         ok, msg = await asyncio.to_thread(
             minisign_sign_file,
-            Path(file_path),
-            sig_path=Path(sig_path) if sig_path else None,
-            secret_key_path=secret or None,
+            resolve_path(file_value),
+            sig_path=resolve_path(sig_value) if sig_value != "" else None,
+            secret_key_path=str(resolve_path(secret_value)) if secret_value != "" else None,
             passphrase=passphrase,
+            timeout=config.timeout_sec,
         )
         self.show_result(ok, msg)
 
@@ -80,6 +82,7 @@ class VerifyScreen(BaseFormScreen):
 
     title = "Verify"
     subtitle = "Check a file against its minisign signature."
+    initial_focus_id = "#input-path"
 
     def create_form(self) -> Widget:
         default_key = load_config().default_public_key
@@ -100,23 +103,25 @@ class VerifyScreen(BaseFormScreen):
         self.query_one("#input-path").focus()
 
     async def on_submit(self) -> None:
-        file_path = str(self.query_one("#input-path", Input).value).strip()
-        sig_path = str(self.query_one("#signature-path", Input).value).strip()
-        public = (
+        config = screen_config(self)
+        file_value = str(self.query_one("#input-path", Input).value).strip()
+        sig_value = str(self.query_one("#signature-path", Input).value).strip()
+        public_value = (
             self.query_one("#public-key", Input).value.strip() or load_config().default_public_key
         )
 
-        if not file_path:
+        if file_value == "":
             self.show_result(False, "Choose a file to verify.")
             return
-        if not sig_path:
+        if sig_value == "":
             self.show_result(False, "Choose the signature file.")
             return
 
         ok, msg = await asyncio.to_thread(
             minisign_verify_file,
-            Path(file_path),
-            Path(sig_path),
-            pub_key_path=public or None,
+            resolve_path(file_value),
+            resolve_path(sig_value),
+            pub_key_path=str(resolve_path(public_value)) if public_value != "" else None,
+            timeout=config.timeout_sec,
         )
         self.show_result(ok, msg)
