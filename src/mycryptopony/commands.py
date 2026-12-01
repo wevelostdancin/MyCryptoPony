@@ -16,10 +16,33 @@ from typing import NamedTuple
 import pexpect
 
 DEFAULT_CMD_TIMEOUT = 300
+# Interactive tools must answer a prompt quickly; a slow answer is a bug, not a slow operation.
+PROMPT_TIMEOUT = 20
+_MAX_MESSAGE = 2000
 TOOLS = ("age", "minisign", "mat2", "rhash", "croc")
 
 _HASH_ALGORITHMS = frozenset({"sha512", "blake3"})
 _CROC_CODE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{1,62}[A-Za-z0-9]")
+_ANSI_RE = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-_])")
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def resolve_path(value: str | Path) -> Path:
+    """Expand ~ and resolve a user-supplied path so it can never start with '-'."""
+    return Path(value).expanduser().resolve()
+
+
+def sanitize_control(text: str, *, limit: int = _MAX_MESSAGE) -> str:
+    """Strip terminal escape sequences and control characters from visible text."""
+    cleaned = _ANSI_RE.sub("", text)
+    cleaned = cleaned.replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = _CONTROL_RE.sub("", cleaned).strip()
+    return cleaned[:limit] + ("..." if len(cleaned) > limit else "")
+
+
+def is_valid_croc_code(code: str) -> bool:
+    """Check that a code is a plain croc-style token, not an option or path."""
+    return 3 <= len(code) <= 64 and "--" not in code and _CROC_CODE_RE.fullmatch(code) is not None
 
 
 def _size_label(path: Path) -> str:
@@ -442,9 +465,7 @@ def croc_receive(code: str, overwrite: bool = False) -> tuple[bool, str]:
     return False, err
 
 
-def _is_valid_croc_code(code: str) -> bool:
-    """Check that a code is a plain croc-style token, not an option or path."""
-    return 3 <= len(code) <= 64 and "--" not in code and _CROC_CODE_RE.fullmatch(code) is not None
+_is_valid_croc_code = is_valid_croc_code
 
 
 def _extract_hex_digest(text: str) -> str | None:
