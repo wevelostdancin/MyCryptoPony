@@ -5,7 +5,7 @@ Thanks for taking the time. This is a personal macOS tool, so contributions are 
 ## Before you start
 
 - Read AGENTS.md, docs/superpowers/specs/ and docs/superpowers/plans/ first.
-- Python 3.10+, uv and the five CLI tools (see README). Run `uv sync`.
+- Python 3.11+, uv and the five CLI tools (see README). Run `uv sync`.
 - Install hooks: `git config core.hooksPath .githooks`.
 
 ## Workflow

@@ -10,7 +10,7 @@ import json
 import os
 import re
 from dataclasses import asdict, dataclass, fields
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from mycryptopony.commands import sanitize_control
@@ -157,7 +157,7 @@ def record_from_report(operation: str, report: str, ok: bool = True) -> Inventor
             algorithm=_first_value(rows, "Algorithm", "method"),
             key_id=_safe_key_id(rows),
             headline=lines[0] if lines else "",
-            timestamp=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            timestamp=datetime.now(UTC).isoformat(timespec="seconds"),
             status="ok" if ok else "failed",
             digest=_first_value(rows, "digest", "sha256"),
         )

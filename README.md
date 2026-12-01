@@ -7,7 +7,7 @@
 [![CI](https://github.com/wevelostdancin/MyCryptoPony/actions/workflows/ci.yml/badge.svg)](https://github.com/wevelostdancin/MyCryptoPony/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/wevelostdancin/MyCryptoPony/actions/workflows/codeql.yml/badge.svg)](https://github.com/wevelostdancin/MyCryptoPony/actions/workflows/codeql.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/wevelostdancin/MyCryptoPony/badge)](https://scorecard.dev/viewer/?uri=github.com/wevelostdancin/MyCryptoPony)
-![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![Python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![Platform](https://img.shields.io/badge/platform-macOS-lightgrey)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -39,7 +39,7 @@ This is a personal tool for macOS. It does not implement cryptography itself —
 
 ## Requirements
 
-- macOS, Python 3.10+ and [uv](https://docs.astral.sh/uv/).
+- macOS, Python 3.11+ and [uv](https://docs.astral.sh/uv/).
 - The five CLI tools:
 
       brew install age minisign mat2 rhash croc

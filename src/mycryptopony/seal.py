@@ -14,7 +14,7 @@ import re
 import tarfile
 import tempfile
 import unicodedata
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, cast
 
@@ -65,7 +65,7 @@ def build_manifest(payload: Path, shelf_life_years: int) -> dict[str, object]:
         "size": size,
         "sha256": digest,
         "shelf_life_years": shelf_life_years,
-        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
 
 
