@@ -7,9 +7,12 @@ No passphrase, private key or encrypted payload is ever written here.
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+import os
+from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timezone
 from pathlib import Path
+
+from mycryptopony.commands import sanitize_control
 
 
 @dataclass(frozen=True)
@@ -24,6 +27,9 @@ class InventoryRecord:
     key_id: str = ""
     headline: str = ""
     timestamp: str = ""
+    schema_version: int = 2
+    status: str = "ok"
+    digest: str = ""
 
 
 def inventory_path() -> Path:
@@ -57,19 +63,27 @@ _ROW_KEYS = (
     "file",
 )
 
+# Commands render rows as f"  {key:<13} {value}"; matching the exact column
+# keeps a value containing newlines from being parsed as an extra row.
+_ROW_PREFIXES = {key: f"  {key:<13} " for key in _ROW_KEYS}
+_KNOWN_FIELDS = frozenset(field.name for field in fields(InventoryRecord))
+
+
+def _clean(value: str) -> str:
+    """Remove terminal escapes, control characters and line breaks from a field."""
+    return sanitize_control(value).replace("\n", " ")
+
 
 def _rows(report: str) -> dict[str, str]:
     """Parse the labelled rows produced by commands._report()."""
     rows: dict[str, str] = {}
     for line in report.splitlines():
-        stripped = line.strip()
-        for key in _ROW_KEYS:
-            if (
-                stripped.startswith(key)
-                and len(stripped) > len(key)
-                and stripped[len(key)].isspace()
-            ):
-                rows[key] = stripped[len(key) :].strip()
+        for key, prefix in _ROW_PREFIXES.items():
+            if line.startswith(prefix) and key not in rows:
+                rows[key] = _clean(line[len(prefix) :])
+                break
+        else:
+            if rows:
                 break
     return rows
 
@@ -86,29 +100,59 @@ def _safe_key_id(rows: dict[str, str]) -> str:
     return method if method else "unknown"
 
 
-def record_from_report(operation: str, report: str) -> InventoryRecord:
+def _sanitize_record(record: InventoryRecord) -> InventoryRecord:
+    """Return a copy with every string field sanitised to a single line."""
+    return InventoryRecord(
+        operation=_clean(record.operation),
+        tool=_clean(record.tool),
+        input_path=_clean(record.input_path),
+        output_path=_clean(record.output_path),
+        algorithm=_clean(record.algorithm),
+        key_id=_clean(record.key_id),
+        headline=_clean(record.headline),
+        timestamp=_clean(record.timestamp),
+        schema_version=record.schema_version,
+        status=_clean(record.status),
+        digest=_clean(record.digest),
+    )
+
+
+def record_from_report(operation: str, report: str, ok: bool = True) -> InventoryRecord:
     """Derive an inventory record from a structured operation report."""
     rows = _rows(report)
     lines = report.splitlines()
-    headline = lines[0] if lines else ""
-    return InventoryRecord(
-        operation=operation,
-        tool=rows.get("tool", ""),
-        input_path=rows.get("input", "").split(" - ")[0],
-        output_path=rows.get("output", "").split(" - ")[0],
-        algorithm=rows.get("Algorithm", rows.get("method", "")),
-        key_id=_safe_key_id(rows),
-        headline=headline,
-        timestamp=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    return _sanitize_record(
+        InventoryRecord(
+            operation=operation,
+            tool=rows.get("tool", ""),
+            input_path=rows.get("input", "").split(" - ")[0],
+            output_path=rows.get("output", "").split(" - ")[0],
+            algorithm=rows.get("Algorithm", rows.get("method", "")),
+            key_id=_safe_key_id(rows),
+            headline=lines[0] if lines else "",
+            timestamp=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            status="ok" if ok else "failed",
+            digest=rows.get("digest", ""),
+        )
     )
 
 
 def append_record(record: InventoryRecord) -> None:
-    """Append one JSON line, creating the index directory if needed."""
+    """Append one JSON line with owner-only permissions and a durable flush."""
     path = inventory_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps(asdict(record), ensure_ascii=False) + "\n")
+    directory = path.parent
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory.chmod(0o700)
+    data = (json.dumps(asdict(_sanitize_record(record)), ensure_ascii=False) + "\n").encode("utf-8")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        written = 0
+        while written < len(data):
+            written += os.write(fd, data[written:])
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def load_records() -> list[InventoryRecord]:
@@ -121,10 +165,24 @@ def load_records() -> list[InventoryRecord]:
     records: list[InventoryRecord] = []
     for line in lines:
         try:
-            data = json.loads(line)
-            if isinstance(data, dict):
-                records.append(InventoryRecord(**data))
-        except (ValueError, TypeError):
+            data: object = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        known: dict[str, object] = {}
+        for field in fields(InventoryRecord):
+            if field.name not in _KNOWN_FIELDS or field.name not in data:
+                continue
+            value = data[field.name]
+            if field.name == "schema_version":
+                if isinstance(value, int) and not isinstance(value, bool):
+                    known[field.name] = value
+            elif isinstance(value, str):
+                known[field.name] = _clean(value)
+        try:
+            records.append(InventoryRecord(**known))  # type: ignore[arg-type]
+        except TypeError:
             continue
     return records
 
