@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import stat
 from pathlib import Path
 from typing import cast
 
@@ -505,6 +506,52 @@ def test_show_result_after_pop_does_not_raise(monkeypatch: pytest.MonkeyPatch) -
             assert app.last_result == sanitize_control(raw)
             assert len(records) == 1
             assert records[0].status == "ok"
+            assert isinstance(app.screen, MainScreen)
+
+    asyncio.run(scenario())
+
+
+def test_app_creates_private_config_without_overwriting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The shell creates the config once, owner-only, and leaves edits intact."""
+    config_file = tmp_path / "config" / "mycryptopony" / "config.json"
+    monkeypatch.setattr("mycryptopony.config.config_path", lambda: config_file)
+
+    def launch() -> None:
+        async def scenario() -> None:
+            app = MyCryptoPonyApp()
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                assert isinstance(app.screen, MainScreen)
+
+        asyncio.run(scenario())
+
+    launch()
+    assert config_file.is_file()
+    assert stat.S_IMODE(config_file.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(config_file.stat().st_mode) == 0o600
+
+    marker = b'{"marker": "keep"}\n'
+    config_file.write_bytes(marker)
+    marked_mtime = config_file.stat().st_mtime_ns
+    launch()
+    assert config_file.read_bytes() == marker
+    assert config_file.stat().st_mtime_ns == marked_mtime
+
+
+def test_app_survives_inaccessible_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A config directory that cannot be touched must not stop the app."""
+
+    def fail() -> Path:
+        raise OSError("read-only home")
+
+    monkeypatch.setattr("mycryptopony.app.ensure_config", fail)
+
+    async def scenario() -> None:
+        app = MyCryptoPonyApp()
+        async with app.run_test() as pilot:
+            await pilot.pause()
             assert isinstance(app.screen, MainScreen)
 
     asyncio.run(scenario())
