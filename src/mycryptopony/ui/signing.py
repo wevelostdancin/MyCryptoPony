@@ -68,7 +68,7 @@ class SignScreen(BaseFormScreen):
             minisign_sign_file,
             resolve_path(file_value),
             sig_path=resolve_path(sig_value) if sig_value != "" else None,
-            secret_key_path=str(resolve_path(secret_value)) if secret_value != "" else None,
+            secret_key_path=str(resolve_path(secret_value)) if secret_value else None,
             passphrase=passphrase,
             timeout=config.timeout_sec,
         )

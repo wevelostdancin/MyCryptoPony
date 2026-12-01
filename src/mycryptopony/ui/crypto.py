@@ -102,10 +102,10 @@ class EncryptScreen(BaseFormScreen):
         if input_value == "":
             self.show_result(False, "Choose an input file.")
             return
-        if passphrase != "" and recipient != "":
+        if passphrase and recipient:
             self.show_result(False, "Use a passphrase or a recipient, not both.")
             return
-        if passphrase == "" and recipient == "":
+        if not passphrase and not recipient:
             self.show_result(False, "Enter a passphrase or a recipient.")
             return
         if passphrase != confirm:
@@ -166,10 +166,10 @@ class DecryptScreen(BaseFormScreen):
         if input_value == "":
             self.show_result(False, "Choose an encrypted file.")
             return
-        if passphrase != "" and identity_value != "":
+        if passphrase and identity_value:
             self.show_result(False, "Use a passphrase or an identity file, not both.")
             return
-        if passphrase == "" and identity_value == "":
+        if not passphrase and not identity_value:
             self.show_result(False, "Enter a passphrase or choose an identity file.")
             return
 

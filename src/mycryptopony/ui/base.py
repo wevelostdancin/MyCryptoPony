@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import time
 from pathlib import Path
 from typing import Protocol, cast
@@ -194,7 +195,8 @@ class BaseFormScreen(Screen[None]):
         A screen popped during a long operation must not turn its own result into a crash.
         """
         text = sanitize_control(message)
-        try:
+        # A popped screen or a dead notifier must never break a result.
+        with contextlib.suppress(Exception):
             self.query_one("#progress", ProgressPanel).stop()
             self.query_one("#result", ResultPanel).set_result(ok, text)
             self.notify(
@@ -203,14 +205,11 @@ class BaseFormScreen(Screen[None]):
                 severity="information" if ok else "error",
                 markup=False,
             )
-        except Exception:
-            pass  # NoMatches (popped screen) or a dead notifier must not break a result
         cast(CockpitApp, self.app).last_result = text
-        try:
+        # The inventory is a convenience index, never a blocker.
+        with contextlib.suppress(Exception):
             record = record_from_report(type(self).title or "Operation", text, ok=ok)
             append_record(record)
-        except Exception:
-            pass  # the inventory is a convenience index, never a blocker
 
     async def _run_submit(self) -> None:
         """Run an operation once, with one busy lock and no leftover secrets."""

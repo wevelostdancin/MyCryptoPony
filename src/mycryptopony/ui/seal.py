@@ -93,7 +93,7 @@ class SealScreen(BaseFormScreen):
         passphrase = self.query_one("#passphrase", Input).value
         confirm = self.query_one("#passphrase-confirm", Input).value
         recipient = str(self.query_one("#recipient", Input).value).strip()
-        if passphrase == "" and recipient == "":
+        if not passphrase and not recipient:
             self.show_result(False, "Provide a passphrase or a recipient key.")
             return
         if passphrase != confirm:
@@ -117,7 +117,7 @@ class SealScreen(BaseFormScreen):
             resolve_path(output_value) if output_value != "" else None,
             passphrase=passphrase or None,
             recipient=recipient or None,
-            secret_key=str(resolve_path(secret_value)) if secret_value != "" else None,
+            secret_key=str(resolve_path(secret_value)) if secret_value else None,
             sign_passphrase=sign_passphrase,
             shelf_life_years=years,
         )
