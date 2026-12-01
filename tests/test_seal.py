@@ -9,10 +9,13 @@ import stat
 import tarfile
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
+from typing import IO, cast
 from unittest.mock import patch
 
 import pytest
 
+from mycryptopony import seal as seal_module
 from mycryptopony.seal import (
     MANIFEST_NAME,
     SEAL_SUFFIX,
@@ -537,3 +540,162 @@ def test_unseal_writes_output_with_private_permissions(tmp_path: Path) -> None:
     assert output.read_bytes() == b"hello"
     assert stat.S_IMODE(output.stat().st_mode) == 0o600
     assert stat.S_IMODE(output.parent.stat().st_mode) == 0o700
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [".", "..", "dir/file.txt", "dir\\file.txt", "a\x00b", "a" * 300, "a\x1bb"],
+)
+def test_seal_rejects_unsupported_payload_filename(tmp_path: Path, bad: str) -> None:
+    payload = cast(Path, SimpleNamespace(name=bad, is_file=lambda: True))
+    output = tmp_path / "out.age"
+
+    with (
+        patch("mycryptopony.seal.minisign_sign_file") as sign,
+        patch("mycryptopony.seal.age_encrypt_file") as encrypt,
+    ):
+        ok, message = seal_file(
+            payload,
+            output,
+            passphrase="secret",  # pragma: allowlist secret
+        )
+
+    assert ok is False
+    assert "Unsupported payload filename" in message
+    sign.assert_not_called()
+    encrypt.assert_not_called()
+
+
+def test_seal_rejects_real_payload_with_control_character(tmp_path: Path) -> None:
+    payload = tmp_path / "bad\x01name.txt"
+    payload.write_bytes(b"hello")
+    output = tmp_path / "out.age"
+
+    ok, message = seal_file(payload, output, passphrase="secret")  # pragma: allowlist secret
+
+    assert ok is False
+    assert "Unsupported payload filename" in message
+    assert not output.exists()
+
+
+def test_seal_reports_chmod_failure(tmp_path: Path) -> None:
+    payload = tmp_path / "doc.txt"
+    payload.write_bytes(b"hello")
+    output = tmp_path / "out.age"
+
+    def fake_sign(manifest: Path, signature: Path, *args: object) -> tuple[bool, str]:
+        signature.write_bytes(b"sig")
+        return True, "signed"
+
+    def fake_encrypt(tar: Path, out: Path, **kwargs: object) -> tuple[bool, str]:
+        out.write_bytes(b"encrypted")
+        return True, "encrypted"
+
+    with (
+        patch("mycryptopony.seal.minisign_sign_file", side_effect=fake_sign),
+        patch("mycryptopony.seal.age_encrypt_file", side_effect=fake_encrypt),
+        patch("mycryptopony.seal.os.chmod", side_effect=PermissionError(13, "denied")),
+    ):
+        ok, message = seal_file(payload, output, passphrase="secret")  # pragma: allowlist secret
+
+    assert ok is False
+    assert message.startswith("Could not set output permissions:")
+
+
+def test_seal_reports_output_directory_failure(tmp_path: Path) -> None:
+    payload = tmp_path / "doc.txt"
+    payload.write_bytes(b"hello")
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x")
+    output = blocker / "out.age"
+
+    def fake_sign(manifest: Path, signature: Path, *args: object) -> tuple[bool, str]:
+        signature.write_bytes(b"sig")
+        return True, "signed"
+
+    with patch("mycryptopony.seal.minisign_sign_file", side_effect=fake_sign):
+        ok, message = seal_file(payload, output, passphrase="secret")  # pragma: allowlist secret
+
+    assert ok is False
+    assert message.startswith("Could not create output directory:")
+
+
+def test_seal_cleanup_failure_does_not_raise(tmp_path: Path) -> None:
+    payload = tmp_path / "doc.txt"
+    payload.write_bytes(b"hello")
+    output = tmp_path / "out.age"
+
+    def fake_sign(manifest: Path, signature: Path, *args: object) -> tuple[bool, str]:
+        signature.write_bytes(b"sig")
+        return True, "signed"
+
+    def fake_encrypt(tar: Path, out: Path, **kwargs: object) -> tuple[bool, str]:
+        return False, "boom"
+
+    with (
+        patch("mycryptopony.seal.minisign_sign_file", side_effect=fake_sign),
+        patch("mycryptopony.seal.age_encrypt_file", side_effect=fake_encrypt),
+        patch.object(Path, "unlink", side_effect=PermissionError(13, "denied")),
+    ):
+        ok, message = seal_file(payload, output, passphrase="secret")  # pragma: allowlist secret
+
+    assert ok is False
+    assert message == "Could not encrypt bundle: boom"
+
+
+def test_unseal_reports_racing_output_as_existing(tmp_path: Path) -> None:
+    payload = tmp_path / "doc.txt"
+    payload.write_bytes(b"hello")
+    bundle, archive_path = _ready_bundle(tmp_path, payload)
+    output = tmp_path / "raced.txt"
+    real_write = seal_module._write_exclusive
+
+    def racing_write(dest: Path, source: IO[bytes]) -> None:
+        if dest == output:
+            dest.write_bytes(b"raced")
+        real_write(dest, source)
+
+    with (
+        patch("mycryptopony.seal.age_decrypt_file", side_effect=_decrypt_from(archive_path)),
+        patch("mycryptopony.seal.minisign_verify_file", return_value=(True, "valid")),
+        patch("mycryptopony.seal._write_exclusive", side_effect=racing_write),
+    ):
+        ok, message = unseal_file(
+            bundle,
+            output,
+            passphrase="secret",  # pragma: allowlist secret
+            pub_key=str(tmp_path / "trusted.pub"),
+        )
+
+    assert ok is False
+    assert message == f"Output already exists: {output}"
+    assert output.read_bytes() == b"raced"
+
+
+def test_unseal_reports_write_permission_error(tmp_path: Path) -> None:
+    payload = tmp_path / "doc.txt"
+    payload.write_bytes(b"hello")
+    bundle, archive_path = _ready_bundle(tmp_path, payload)
+    output = tmp_path / "restored.txt"
+    real_write = seal_module._write_exclusive
+
+    def failing_write(dest: Path, source: IO[bytes]) -> None:
+        if dest == output:
+            raise PermissionError(13, "denied")
+        real_write(dest, source)
+
+    with (
+        patch("mycryptopony.seal.age_decrypt_file", side_effect=_decrypt_from(archive_path)),
+        patch("mycryptopony.seal.minisign_verify_file", return_value=(True, "valid")),
+        patch("mycryptopony.seal._write_exclusive", side_effect=failing_write),
+    ):
+        ok, message = unseal_file(
+            bundle,
+            output,
+            passphrase="secret",  # pragma: allowlist secret
+            pub_key=str(tmp_path / "trusted.pub"),
+        )
+
+    assert ok is False
+    assert message == "Could not write output: [Errno 13] denied"
+    assert not output.exists()

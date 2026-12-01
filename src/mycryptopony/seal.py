@@ -113,6 +113,14 @@ def _write_exclusive(dest: Path, source: IO[bytes]) -> None:
         raise
 
 
+def _unlink_quietly(path: Path) -> None:
+    """Best-effort cleanup must never mask the original failure message."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def _extract_bundle(archive_path: Path, dest: Path) -> tuple[bool, str, dict[str, object] | None]:
     """Validate the tar and return the single parsed manifest alongside the unpacked files."""
     manifest: dict[str, object] | None = None
@@ -179,6 +187,8 @@ def seal_file(
     """Hash and sign the payload, pack it, then encrypt the bundle with age."""
     if not payload.is_file():
         return False, f"Payload not found: {payload}"
+    if not _valid_filename(payload.name):
+        return False, f"Unsupported payload filename: {payload.name!r}"
     if output is None:
         output = payload.with_suffix(payload.suffix + SEAL_SUFFIX)
     if output.exists() or output.is_symlink():
@@ -201,10 +211,14 @@ def seal_file(
             archive.add(sig_path, arcname=SIGNATURE_NAME)
             archive.add(payload, arcname=f"payload/{payload.name}")
 
-        output.parent.mkdir(parents=True, exist_ok=True, mode=_DIR_MODE)
+        try:
+            output.parent.mkdir(parents=True, exist_ok=True, mode=_DIR_MODE)
+        except OSError as exc:
+            return False, f"Could not create output directory: {exc}"
+
         ok, message = age_encrypt_file(tar_path, output, passphrase=passphrase, recipient=recipient)
         if not ok:
-            output.unlink(missing_ok=True)
+            _unlink_quietly(output)
             return False, f"Could not encrypt bundle: {message}"
 
         try:
@@ -212,9 +226,12 @@ def seal_file(
         except OSError:
             complete = False
         if not complete:
-            output.unlink(missing_ok=True)
+            _unlink_quietly(output)
             return False, f"Sealed bundle is missing or empty: {output}"
-        os.chmod(output, _FILE_MODE)
+        try:
+            os.chmod(output, _FILE_MODE)
+        except OSError as exc:
+            return False, f"Could not set output permissions: {exc}"
 
     return True, _report(
         f"Sealed: {output}",
@@ -277,9 +294,15 @@ def unseal_file(
             output = bundle.parent / filename
         if output.exists() or output.is_symlink():
             return False, f"Output already exists: {output}"
-        output.parent.mkdir(parents=True, exist_ok=True, mode=_DIR_MODE)
-        with payload_path.open("rb") as source:
-            _write_exclusive(output, source)
+        try:
+            output.parent.mkdir(parents=True, exist_ok=True, mode=_DIR_MODE)
+            with payload_path.open("rb") as source:
+                _write_exclusive(output, source)
+        except FileExistsError:
+            # The output appeared after the pre-flight check (race or symlink).
+            return False, f"Output already exists: {output}"
+        except OSError as exc:
+            return False, f"Could not write output: {exc}"
 
     return True, _report(
         f"Unsealed: {output}",
